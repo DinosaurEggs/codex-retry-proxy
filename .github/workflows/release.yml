@@ -69,5 +69,13 @@ jobs:
               shell: bash
               run: |
                   set -euo pipefail
-                  git push origin "$GITHUB_SHA:refs/tags/$TAG"
+                  git fetch origin --tags
+                  if git show-ref --verify --quiet "refs/tags/$TAG"; then
+                      if [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$GITHUB_SHA" ]]; then
+                          echo "::error::Tag $TAG does not point to the workflow commit"
+                          exit 1
+                      fi
+                  else
+                      git push origin "$GITHUB_SHA:refs/tags/$TAG"
+                  fi
                   gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "$RELEASE_DIR"/*

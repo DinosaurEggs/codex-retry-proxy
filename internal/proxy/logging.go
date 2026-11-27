@@ -7,7 +7,6 @@ import (
     "errors"
     "fmt"
     "io"
-    "log"
     "net"
     "net/http"
     "net/http/httptrace"
@@ -16,7 +15,7 @@ import (
     "syscall"
     "time"
 
-    "codex-retry-proxy/internal/config"
+    "codex-retry-proxy/internal/logging"
 )
 
 // attemptLog 保存单次上游请求的发送时间及首个有效响应时间。
@@ -73,7 +72,7 @@ func (s *requestState) traceAttempt(ctx context.Context, modelRequest bool) cont
                 return
             }
             a.sent = now
-            log.Printf("[DEBUG] [%06d] 请求发送成功，耗时=%s", id, now.Sub(a.started).Round(time.Millisecond))
+            s.logger.Printf(logging.Debug, "[%06d] 请求发送成功，耗时=%s", id, now.Sub(a.started).Round(time.Millisecond))
         },
     })
 }
@@ -101,7 +100,6 @@ func (s *requestState) logResponseStart() {
     a.mu.Lock()
     defer a.mu.Unlock()
     a.closed = true
-    a.logged = true
     a.reportedModel = s.responseModel
     message := "开始响应"
     if a.modelRequest {
@@ -115,7 +113,7 @@ func (s *requestState) logResponseStart() {
     if !a.sent.IsZero() && !a.first.Before(a.sent) {
         details += fmt.Sprintf("，耗时=%s", a.first.Sub(a.sent).Round(time.Millisecond))
     }
-    log.Printf("[DEBUG] [%06d] %s，状态码=%d%s", s.id, message, s.status, details)
+    a.logged = s.logger.Printf(logging.Debug, "[%06d] %s，状态码=%d%s", s.id, message, s.status, details)
 }
 
 // networkErrorText 从真实传输错误中提取异常描述，避免记录可能包含请求地址、认证信息或响应正文的任意错误文本。
@@ -195,15 +193,9 @@ func (s *requestState) requestDetails() string {
     return details
 }
 
-// start 在首次转发前输出请求开始日志，关闭 debug 时不输出。
-//
-// # 参数
-//
-//   - cfg：代理配置，用于决定是否输出调试日志。
-func (s *requestState) start(cfg config.Config) {
-    if cfg.Debug {
-        log.Printf("[DEBUG] [%06d] 请求开始%s", s.id, s.requestDetails())
-    }
+// start 在首次转发前输出请求开始日志，并记录是否实际输出。
+func (s *requestState) start() {
+    s.startLogged = s.logger.Printf(logging.Debug, "[%06d] 请求开始%s", s.id, s.requestDetails())
 }
 
 // logRetry 输出当前尝试的重试日志。
@@ -230,16 +222,15 @@ func (s *requestState) logRetry(maxRetries, count int, delay time.Duration) {
         message = "请求模型与响应模型不一致"
         code = fmt.Sprintf("，请求模型=%q，响应模型=%q", s.model, s.responseModel)
     }
-    log.Printf("[WARN] [%06d] %s，状态码=%d%s，重试次数=%s，等待时间=%s", s.id, message, s.status, code, retryCount, delay.Round(time.Millisecond))
+    s.logger.Printf(logging.Warn, "[%06d] %s，状态码=%d%s，重试次数=%s，等待时间=%s", s.id, message, s.status, code, retryCount, delay.Round(time.Millisecond))
 }
 
-// finish 根据请求最终结果输出一行日志，开启 debug 时省略开始日志中已有的请求信息。
+// finish 根据请求最终结果输出一行日志，省略已记录的请求信息。
 //
 // # 参数
 //
-//   - cfg：代理配置，用于决定是否输出调试日志。
 //   - r：原始客户端请求，用于识别客户端取消。
-func (s *requestState) finish(cfg config.Config, r *http.Request) {
+func (s *requestState) finish(r *http.Request) {
     duration := time.Since(s.started).Round(time.Millisecond)
     // 记录上游实际提供的错误码及真实传输异常，不输出空字段。
     code := s.errorDetails()
@@ -248,26 +239,27 @@ func (s *requestState) finish(cfg config.Config, r *http.Request) {
     if s.responseModel != "" {
         responseModel = fmt.Sprintf("，响应模型=%q", s.responseModel)
     }
-    if cfg.Debug && s.contentType != "" {
+    debug := s.logger.Enabled(logging.Debug)
+    if debug && s.contentType != "" {
         diagnostics += fmt.Sprintf("，响应类型=%q", s.contentType)
     }
-    if cfg.Debug && s.contentEncoding != "" {
+    if debug && s.contentEncoding != "" {
         diagnostics += fmt.Sprintf("，响应编码=%q", s.contentEncoding)
     }
     if s.failure != failureNone && r.Context().Err() != nil {
-        if cfg.Debug {
+        if debug {
             // 取消可能发生在上游已经返回错误之后，保留已取得的诊断信息。
             message := "请求取消"
             if s.networkError != "" {
                 message += "（" + s.networkError + "）"
             }
-            log.Printf("[DEBUG] [%06d] %s，重试次数=%d，状态码=%d%s，耗时=%s%s%s", s.id, message, s.retries, s.status, code, duration, responseModel, diagnostics)
+            s.logger.Printf(logging.Debug, "[%06d] %s，重试次数=%d，状态码=%d%s，耗时=%s%s%s", s.id, message, s.retries, s.status, code, duration, responseModel, diagnostics)
         }
         return
     }
     // 关闭 debug 时没有开始日志，最终结果仍需保留请求基本信息。
     details := ""
-    if !cfg.Debug {
+    if !s.startLogged {
         details = s.requestDetails()
     }
     if s.failure != failureNone {
@@ -275,13 +267,13 @@ func (s *requestState) finish(cfg config.Config, r *http.Request) {
         if s.networkError != "" {
             message = s.networkError
         }
-        log.Printf("[ERROR] [%06d] %s，状态码=%d%s，重试次数=%d，耗时=%s%s%s%s", s.id, message, s.status, code, s.retries, duration, details, responseModel, diagnostics)
+        s.logger.Printf(logging.Error, "[%06d] %s，状态码=%d%s，重试次数=%d，耗时=%s%s%s%s", s.id, message, s.status, code, s.retries, duration, details, responseModel, diagnostics)
         return
     }
-    level := "DEBUG"
+    level := logging.Debug
     if s.retries > 0 {
-        level = "INFO"
-    } else if !cfg.Debug {
+        level = logging.Info
+    } else if !debug {
         return
     }
     // 已记录开始响应时不重复状态码及相同的响应模型，模型后续发生变化时仍保留最终值。
@@ -292,5 +284,5 @@ func (s *requestState) finish(cfg config.Config, r *http.Request) {
             responseModel = ""
         }
     }
-    log.Printf("[%s] [%06d] 响应完成%s%s，重试次数=%d，耗时=%s%s", level, s.id, details, status, s.retries, duration, responseModel)
+    s.logger.Printf(level, "[%06d] 响应完成%s%s，重试次数=%d，耗时=%s%s", s.id, details, status, s.retries, duration, responseModel)
 }

@@ -16,6 +16,8 @@ import (
     "testing"
     "time"
 
+    "codex-retry-proxy/internal/logging"
+
     "github.com/klauspost/compress/zstd"
 )
 
@@ -29,10 +31,17 @@ func TestRequestLogging(t *testing.T) {
         name, method, path, first, second, mode, firstModel string
         status, maxRetries int
         debug, cancelled, compressed bool
+        level logging.Level
         abort, truncate bool
         want []string
     }{
         {name: "success disabled", method: "POST", path: endpoint, first: success, status: 200},
+        {name: "warn retry success", method: "POST", path: endpoint, first: overload, second: success, status: 200, maxRetries: 1, level: logging.Warn,
+            want: []string{"[WARN] [000001] 模型过载"}},
+        {name: "error exhausted", method: "POST", path: endpoint, first: overload, status: 200, maxRetries: 1, level: logging.Error,
+            want: []string{"[ERROR] [000001] 请求失败"}},
+        {name: "off exhausted", method: "POST", path: endpoint, first: overload, status: 200, maxRetries: 1, level: logging.Off},
+        {name: "off retry success", method: "POST", path: endpoint, first: overload, second: success, status: 200, maxRetries: 1, level: logging.Off},
         {name: "success enabled", method: "POST", path: endpoint, first: success, status: 200, debug: true,
             want: []string{"[DEBUG] [000001] 请求开始，方法=POST，路径=\"/backend-api/codex/responses\"，请求模型=\"test-model\"", "[DEBUG] [000001] 请求发送成功，耗时=", "[DEBUG] [000001] 模型开始响应，状态码=200，耗时=", "[DEBUG] [000001] 响应完成，重试次数=0"}},
         {name: "retry success disabled", method: "POST", path: endpoint, first: overload, second: success, status: 200, maxRetries: 1,
@@ -126,11 +135,17 @@ func TestRequestLogging(t *testing.T) {
                 t.Fatal(err)
             }
             cfg := testConfig("buffered")
-            cfg.Debug, cfg.MaxRetries = tc.debug, tc.maxRetries
+            cfg.LogLevel, cfg.MaxRetries = "info", tc.maxRetries
+            if tc.debug {
+                cfg.LogLevel = "debug"
+            }
+            if tc.level != "" {
+                cfg.LogLevel = tc.level
+            }
             if tc.mode != "" {
                 cfg.StreamMode = tc.mode
             }
-            p := New(target, upstream.Client().Transport, cfg)
+            p := newTestProxy(t, target, upstream.Client().Transport, cfg)
             req := httptest.NewRequest(tc.method, tc.path+"?token=private-query", bytes.NewReader(requestBody))
             req.Header.Set("Authorization", "Bearer private-token")
             if tc.compressed {
@@ -203,7 +218,7 @@ func TestResponseTotalDuration(t *testing.T) {
     for _, mode := range []string{"buffered", "realtime"} {
         t.Run(mode, func(t *testing.T) {
             cfg := testConfig(mode)
-            cfg.Debug = true
+            cfg.LogLevel = "debug"
             cfg.MaxRetries, cfg.RetryDelayMS, cfg.MaxRetryDelayMS = 2, 100, 100
             calls := 0
             upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +236,7 @@ func TestResponseTotalDuration(t *testing.T) {
             if err != nil {
                 t.Fatal(err)
             }
-            p := New(target, upstream.Client().Transport, cfg)
+            p := newTestProxy(t, target, upstream.Client().Transport, cfg)
             req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"model":"test-model"}`))
             recorder := httptest.NewRecorder()
             var output bytes.Buffer

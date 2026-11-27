@@ -38,7 +38,21 @@ Codex CLI ────────────► Codex Retry Proxy ────
 
 ### 1. 获取并启动代理
 
-发布后可从 [GitHub Releases](https://github.com/DinosaurEggs/codex-retry-proxy/releases) 下载对应系统和架构的压缩包（Windows、Linux、macOS，均提供 amd64 / arm64），解压到独立目录后运行可执行文件。下载目录中的 SHA256SUMS.txt 可用于校验压缩包。不需要安装 Go。
+从 [GitHub Releases](https://github.com/DinosaurEggs/codex-retry-proxy/releases) 下载对应系统和架构的发行包。自 v1.1.0 起，三个平台均提供 AMD64 和 ARM64 绿色版及安装版，无需安装 Go。
+
+| 平台 | 绿色版 | 安装版 |
+| --- | --- | --- |
+| Windows | ZIP | EXE 安装程序 |
+| Linux / WSL | ZIP、TAR.GZ | DEB、RPM |
+| macOS | ZIP、TAR.GZ | PKG |
+
+使用 SHA256SUMS.txt 校验下载文件。绿色版解压到独立的可写目录后直接运行，Linux 和 macOS 如有需要可执行 chmod +x codex-retry-proxy 恢复执行权限。
+
+**安装版**
+
+- Windows：运行对应架构的 setup.exe，默认安装到 %LOCALAPPDATA%\Programs\Codex Retry Proxy。安装时可独立选择开始菜单快捷方式、桌面快捷方式和添加到当前用户 PATH，默认不需要管理员权限。点击快捷方式会打开控制台运行代理。选择添加 PATH 后，重新打开终端即可使用 codex-retry-proxy 命令；也可以直接运行安装目录中的 EXE。
+- Linux：Debian / Ubuntu 使用 sudo apt install ./codex-retry-proxy-linux-amd64.deb，Fedora / RHEL 使用 sudo dnf install ./codex-retry-proxy-linux-amd64.rpm，ARM64 请替换为对应文件名。桌面环境中从应用列表点击 Codex Retry Proxy 图标，会打开默认终端运行代理。无桌面环境时直接运行 codex-retry-proxy，安装包不依赖桌面环境或终端模拟器。
+- macOS：打开对应架构的 PKG 安装包，完成安装后可以从“应用程序”中打开 Codex Retry Proxy.app，自动在系统 Terminal 中运行代理；也可以在终端执行 codex-retry-proxy。当前安装包未进行 Apple Developer 签名和公证，可能受到 macOS 安全策略限制。
 
 <details>
 <summary>从源码构建</summary>
@@ -63,7 +77,7 @@ go build -trimpath -o "$HOME/codex-retry-proxy/codex-retry-proxy" .
 
 </details>
 
-首次启动会在可执行文件旁自动生成带中文注释的 `config.jsonc`。默认监听 `127.0.0.1:8765`，无需启动参数。建议代理与 Codex CLI 在同一系统环境中运行。
+首次启动会自动生成带中文注释的 `config.jsonc`，路径见下方配置说明。默认监听 `127.0.0.1:8765`，无需启动参数。建议代理与 Codex CLI 在同一系统环境中运行。
 
 ### 2. 配置 Codex CLI
 
@@ -92,7 +106,20 @@ stream_idle_timeout_ms = 3600000
 
 ## 配置
 
-编辑可执行文件同目录下的 `config.jsonc`：
+程序启动时会输出实际配置文件路径。绿色版与安装版使用以下位置：
+
+| 发行形式 | 程序位置 | 配置文件 |
+| --- | --- | --- |
+| 绿色版（所有平台） | 用户选择的解压目录 | 可执行文件同目录的 config.jsonc |
+| Windows 安装版 | %LOCALAPPDATA%\Programs\Codex Retry Proxy（可自定义） | %APPDATA%\codex-retry-proxy\config.jsonc |
+| Linux 安装版 | /usr/bin/codex-retry-proxy | $XDG_CONFIG_HOME/codex-retry-proxy/config.jsonc，未设置时为 ~/.config/codex-retry-proxy/config.jsonc |
+| macOS 安装版 | /usr/local/bin/codex-retry-proxy | ~/Library/Application Support/codex-retry-proxy/config.jsonc |
+
+Linux 桌面入口安装到 /usr/share/applications/codex-retry-proxy.desktop，图标安装到 /usr/share/icons/hicolor/128x128/apps/codex-retry-proxy.png。macOS 应用入口位于 /Applications/Codex Retry Proxy.app，图标与启动脚本包含在应用包中。Windows 图标与程序保存在同一安装目录。关闭代理运行所在的终端或按 Ctrl+C 即可停止代理。
+
+安装版以运行程序的当前用户为准，首次启动自动创建配置目录和文件。覆盖升级与卸载均保留用户配置；从绿色版切换为安装版时，如需沿用原配置，可自行将原 config.jsonc 复制到安装版配置目录。默认日志输出到控制台，文件日志关闭。
+
+编辑实际路径中的 `config.jsonc`：
 
 ```jsonc
 {
@@ -101,7 +128,9 @@ stream_idle_timeout_ms = 3600000
   "max_retries": 0,
   "retry_delay_ms": 100,
   "max_retry_delay_ms": 500,
-  "debug": true,
+  "log_level": "debug",
+  "log_to_file": false,
+  "log_file_path": "",
   "config_reload_interval_ms": 1000
 }
 ```
@@ -113,10 +142,14 @@ stream_idle_timeout_ms = 3600000
 | `max_retries` | `0` | 首次请求之外的最大重试次数，0 表示不限次数 | 是 |
 | `retry_delay_ms` | `100` | 初始退避间隔（毫秒） | 是 |
 | `max_retry_delay_ms` | `500` | 单次实际等待时间上限，包含随机抖动（毫秒） | 是 |
-| `debug` | `true` | 输出请求各阶段及取消的调试日志 | 是 |
+| `log_level` | `"debug"` | 最低日志等级：debug、info、warn、error、off | 是 |
+| `log_to_file` | `false` | 是否同时将日志写入文件 | 是 |
+| `log_file_path` | `""` | 自定义日志文件路径，留空使用平台默认位置 | 是 |
 | `config_reload_interval_ms` | `1000` | 配置文件检查间隔（毫秒） | 是 |
 
-配置支持独占一行的 `//` 注释，省略的字段采用默认值。有效变更对新请求生效，进行中的请求及其全部重试使用原配置快照。无效配置或读取失败时保留上一份有效配置。
+配置支持独占一行的 `//` 注释，省略的字段采用默认值。有效业务配置变更对新请求生效，进行中的请求及其全部重试使用原业务配置快照；日志等级及文件输出实时切换。无效配置、读取失败或日志文件无法打开时保留上一份有效配置。
+
+旧版的 `debug` 字段已移除，不再生效。升级时可将原 `"debug": true` 替换为 `"log_level": "debug"`，原 `"debug": false` 替换为 `"log_level": "info"`。程序不会自动覆盖已有配置文件。
 
 ## 流式模式
 
@@ -180,7 +213,27 @@ stream_idle_timeout_ms = 3600000
 
 ## 日志
 
-开启 `debug` 时，一次发生过载重试的请求可能产生以下日志（示例耗时）：
+日志等级按 debug、info、warn、error 从低到高过滤。off 关闭全部运行期控制台及文件日志。
+
+| 日志等级 | 输出内容 |
+| --- | --- |
+| `debug` | 请求各阶段、取消、普通成功及所有更高级别日志 |
+| `info` | 启动、配置热更新、重试后的成功、警告和错误 |
+| `warn` | 重试、警告和错误 |
+| `error` | 最终请求失败及其他错误 |
+| `off` | 不输出运行期日志 |
+
+将 `log_to_file` 设置为 true 后，控制台日志同时追加到指定文件。留空 `log_file_path` 时，绿色版和安装版均采用当前用户的平台默认位置：
+
+| 平台 | 默认日志文件 |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\codex-retry-proxy\logs\codex-retry-proxy.log` |
+| Linux | `$XDG_STATE_HOME/codex-retry-proxy/logs/codex-retry-proxy.log`，未设置时使用 `~/.local/state/codex-retry-proxy/logs/codex-retry-proxy.log` |
+| macOS | `~/Library/Logs/codex-retry-proxy/codex-retry-proxy.log` |
+
+自定义路径可以是绝对路径，或相对于 config.jsonc 所在目录的路径，例如 `"log_file_path": "logs/proxy.log"`。启用文件日志后自动创建父目录，追加写入已有文件；关闭文件日志或设为 off 时关闭文件句柄，不删除已有日志。配置文件本身无法作为日志文件。
+
+当 `log_level` 为 debug 时，一次发生过载重试的请求可能产生以下日志（示例耗时）：
 
 ```text
 [DEBUG] [000001] 请求开始，方法=POST，路径="/backend-api/codex/responses"，请求模型="example"
@@ -199,7 +252,7 @@ stream_idle_timeout_ms = 3600000
 | 模型开始响应 | 发送完成至首个有效输出事件；无输出时采用有效完成事件 |
 | 响应完成 | 客户端请求总耗时，包含重试及等待 |
 
-普通 HTTP API 使用“开始响应”，以收到响应头的时间作为首次响应时间；其他流式 API 以首次有效读取为准。未观察到发送完成时省略首响耗时。关闭 `debug` 后仍记录重试、重试后的成功、请求失败及启动日志。有限重试显示 `1/10`，不限次数仅显示 `1`。
+普通 HTTP API 使用“开始响应”，以收到响应头的时间作为首次响应时间；其他流式 API 以首次有效读取为准。未观察到发送完成时省略首响耗时。有限重试显示 `1/10`，不限次数仅显示 `1`。
 
 网络异常直接记录具体异常，例如 `SSE 流提前结束 (EOF)`；API 错误码只记录上游实际返回的值。日志不记录认证头、查询参数或请求及响应正文。
 
@@ -232,7 +285,9 @@ go test -count=1 ./...
 go vet ./...
 ```
 
-当前已通过 Windows 构建、全量单元测试及 Go Vet。测试使用本地模拟上游，无需真实账号凭据。Linux / WSL 构建及真实 Codex CLI 端到端运行尚未进行完整验证。
+GitHub Actions 在 Windows、Linux 和 macOS 上执行单元测试及 Go Vet。测试使用本地模拟上游，无需真实账号凭据。真实 Codex CLI 端到端运行尚未进行完整验证。
+
+卸载安装版时，Windows 使用系统应用管理中的卸载功能，Linux 使用相应软件包管理器移除 codex-retry-proxy，macOS 移除 /Applications/Codex Retry Proxy.app 及 /usr/local/bin/codex-retry-proxy，并通过 sudo pkgutil --forget io.github.dinosaureggs.codex-retry-proxy 清理安装收据。卸载不会删除用户配置。
 
 欢迎通过 GitHub Issues 反馈问题，附上 Codex CLI 版本、代理配置、错误码及必要的脱敏日志。项目结构、开发规范及构建部署约定见 [AGENTS.md](AGENTS.md)。
 

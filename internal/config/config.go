@@ -4,9 +4,11 @@ import (
     "bytes"
     "encoding/json"
     "fmt"
-    "log"
     "os"
+    "path/filepath"
     "time"
+
+    "codex-retry-proxy/internal/logging"
 )
 
 // Config 保存代理服务的监听端口、流式模式和重试参数。
@@ -18,7 +20,9 @@ import (
 //   - MaxRetries：最大重试次数，0 表示不限次数。
 //   - RetryDelayMS：初始退避间隔，单位为毫秒。
 //   - MaxRetryDelayMS：每次实际重试等待时间上限，单位为毫秒。
-//   - Debug：是否输出请求各阶段及客户端取消的调试日志。
+//   - LogLevel：最低日志等级。
+//   - LogToFile：是否同时写入日志文件。
+//   - LogFilePath：自定义日志文件路径，空值采用系统默认路径。
 //   - ConfigReloadIntervalMS：配置文件检查间隔，单位为毫秒。
 type Config struct {
     // Port 为本地监听端口，服务固定绑定回环地址。
@@ -31,8 +35,12 @@ type Config struct {
     RetryDelayMS    int64  `json:"retry_delay_ms"`
     // MaxRetryDelayMS 限制每次实际重试等待时间，包含随机抖动。
     MaxRetryDelayMS int64  `json:"max_retry_delay_ms"`
-    // Debug 控制请求开始、发送成功、开始响应、普通完成及取消日志。
-    Debug bool `json:"debug"`
+    // LogLevel 控制最低输出等级，off 关闭全部日志。
+    LogLevel logging.Level `json:"log_level"`
+    // LogToFile 控制是否同时将日志追加到文件，默认关闭。
+    LogToFile bool `json:"log_to_file"`
+    // LogFilePath 保存自定义日志文件路径，空值使用平台默认路径。
+    LogFilePath string `json:"log_file_path"`
     // ConfigReloadIntervalMS 控制定期检查配置文件的间隔，单位为毫秒。
     ConfigReloadIntervalMS int64 `json:"config_reload_interval_ms"`
 }
@@ -43,7 +51,33 @@ type Config struct {
 //
 //   - Config：包含默认监听端口、流式模式、重试次数和退避间隔的配置。
 func Default() Config {
-    return Config{Port: 8765, StreamMode: "buffered", MaxRetries: 0, RetryDelayMS: 100, MaxRetryDelayMS: 500, Debug: true, ConfigReloadIntervalMS: 1000}
+    return Config{Port: 8765, StreamMode: "buffered", MaxRetries: 0, RetryDelayMS: 100, MaxRetryDelayMS: 500, LogLevel: logging.Debug, LogToFile: false, LogFilePath: "", ConfigReloadIntervalMS: 1000}
+}
+
+// ResolvePath 定位发行形式对应的配置文件，安装版自动创建用户配置目录。
+//
+// # 参数
+//
+//   - executable：当前可执行文件的绝对路径。
+//   - installed：是否为安装版。
+//
+// # 返回值
+//
+//   - string：配置文件的完整路径。
+//   - error：获取或创建用户配置目录失败时返回错误。
+func ResolvePath(executable string, installed bool) (string, error) {
+    dir := filepath.Dir(executable)
+    if installed {
+        userDir, err := os.UserConfigDir()
+        if err != nil {
+            return "", err
+        }
+        dir = filepath.Join(userDir, "codex-retry-proxy")
+        if err := os.MkdirAll(dir, 0700); err != nil {
+            return "", err
+        }
+    }
+    return filepath.Join(dir, "config.jsonc"), nil
 }
 
 // Load 读取指定的 JSONC 配置文件，文件不存在时生成带中文注释的默认配置。
@@ -77,13 +111,19 @@ func Load(path string) (Config, error) {
   // 每次实际重试等待时间上限（毫秒），包含随机抖动（支持热更新）
   "max_retry_delay_ms": %d,
 
-  // 是否输出请求开始、发送成功、开始响应、普通完成及取消的调试日志（支持热更新）
-  "debug": %t,
+  // 日志等级：debug、info、warn、error、off（关闭全部日志）（支持热更新）
+  "log_level": %q,
+
+  // 是否同时将日志写入文件，默认关闭（支持热更新）
+  "log_to_file": %t,
+
+  // 自定义日志文件路径，留空使用系统默认位置，相对路径基于配置文件目录（支持热更新）
+  "log_file_path": %q,
 
   // 配置文件检查间隔（毫秒），默认 1000 毫秒（支持热更新）
   "config_reload_interval_ms": %d
 }
-`, cfg.Port, cfg.StreamMode, cfg.MaxRetries, cfg.RetryDelayMS, cfg.MaxRetryDelayMS, cfg.Debug, cfg.ConfigReloadIntervalMS))
+`, cfg.Port, cfg.StreamMode, cfg.MaxRetries, cfg.RetryDelayMS, cfg.MaxRetryDelayMS, cfg.LogLevel, cfg.LogToFile, cfg.LogFilePath, cfg.ConfigReloadIntervalMS))
         // 独占创建配置文件，避免覆盖已存在的用户配置。
         file, createErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
         if os.IsExist(createErr) {
@@ -99,7 +139,6 @@ func Load(path string) (Config, error) {
             if closeErr != nil {
                 return cfg, closeErr
             }
-            log.Printf("[INFO] 已生成默认配置文件，路径=%s", path)
             return cfg, nil
         }
     }
@@ -135,6 +174,9 @@ func Parse(data []byte) (Config, error) {
     // 仅检查流式模式、重试次数及等待时间所需的基本约束，避免无效的退避计算。
     if cfg.StreamMode != "buffered" && cfg.StreamMode != "realtime" {
         return cfg, fmt.Errorf("stream_mode must be buffered or realtime")
+    }
+    if !cfg.LogLevel.Valid() {
+        return cfg, fmt.Errorf("log_level must be debug, info, warn, error or off")
     }
     if cfg.MaxRetries < 0 || cfg.RetryDelayMS <= 0 || cfg.MaxRetryDelayMS < cfg.RetryDelayMS || cfg.MaxRetryDelayMS > int64((1<<63-1)/time.Millisecond) {
         return cfg, fmt.Errorf("invalid retry settings: max_retries >= 0, 0 < retry_delay_ms <= max_retry_delay_ms within duration range")

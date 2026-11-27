@@ -106,8 +106,8 @@ func TestModelMismatchCompressed(t *testing.T) {
         t.Fatal(err)
     }
     cfg := testConfig("buffered")
-    cfg.Debug = false
-    p := New(target, upstream.Client().Transport, cfg)
+    cfg.LogLevel = "info"
+    p := newTestProxy(t, target, upstream.Client().Transport, cfg)
     req := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
     req.Header.Set("Content-Encoding", "zstd")
     var output bytes.Buffer

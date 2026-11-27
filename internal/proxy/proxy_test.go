@@ -14,6 +14,7 @@ import (
     "time"
 
     "codex-retry-proxy/internal/config"
+    "codex-retry-proxy/internal/logging"
 )
 
 // endpoint 为测试使用的 Codex 生成接口路径。
@@ -46,6 +47,28 @@ func testConfig(mode string) config.Config {
     return cfg
 }
 
+// newTestProxy 创建使用测试配置及隔离日志输出的代理实例。
+//
+// # 参数
+//
+//   - t：测试对象，用于注册日志清理。
+//   - target：模拟上游地址。
+//   - transport：测试 HTTP 传输层。
+//   - cfg：测试配置。
+//
+// # 返回值
+//
+//   - *Proxy：初始化后的代理实例。
+func newTestProxy(t *testing.T, target *url.URL, transport http.RoundTripper, cfg config.Config) *Proxy {
+    t.Helper()
+    logger, err := logging.New(cfg.LogLevel, cfg.LogToFile, cfg.LogFilePath, "")
+    if err != nil {
+        t.Fatal(err)
+    }
+    t.Cleanup(logger.Close)
+    return New(target, transport, cfg, logger)
+}
+
 // testProxy 启动本地模拟上游和代理服务，并在测试结束时释放资源。
 //
 // # 参数
@@ -65,7 +88,7 @@ func testProxy(t *testing.T, cfg config.Config, handler http.HandlerFunc) *httpt
     if err != nil {
         t.Fatal(err)
     }
-    server := httptest.NewServer(New(target, upstream.Client().Transport, cfg))
+    server := httptest.NewServer(newTestProxy(t, target, upstream.Client().Transport, cfg))
     t.Cleanup(server.Close)
     return server
 }

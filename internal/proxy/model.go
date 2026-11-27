@@ -4,8 +4,9 @@ import (
     "bytes"
     "encoding/json"
     "io"
-    "log"
     "strings"
+
+    "codex-retry-proxy/internal/logging"
 
     "github.com/klauspost/compress/zstd"
 )
@@ -139,7 +140,7 @@ func (s *requestState) checkModel(canRetry, committed bool) bool {
         return true
     }
     if s.warnedModel != s.responseModel {
-        log.Printf("[WARN] [%06d] 请求模型与响应模型不一致，请求模型=%q，响应模型=%q", s.id, s.model, s.responseModel)
+        s.logger.Printf(logging.Warn, "[%06d] 请求模型与响应模型不一致，请求模型=%q，响应模型=%q", s.id, s.model, s.responseModel)
         s.warnedModel = s.responseModel
     }
     if s.failure == failureNone {

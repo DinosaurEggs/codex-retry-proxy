@@ -262,7 +262,7 @@ func TestCertificateFailure(t *testing.T) {
     cfg.MaxRetries = 0
     transport := http.DefaultTransport.(*http.Transport).Clone()
     defer transport.CloseIdleConnections()
-    p := New(target, transport, cfg)
+    p := newTestProxy(t, target, transport, cfg)
     ctx, cancel := context.WithTimeout(context.Background(), time.Second)
     defer cancel()
     recorder := httptest.NewRecorder()

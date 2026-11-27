@@ -10,6 +10,7 @@ import (
     "time"
 
     "codex-retry-proxy/internal/config"
+    "codex-retry-proxy/internal/logging"
 )
 
 // Proxy 封装上游地址、HTTP 传输层和统一重试配置。
@@ -20,6 +21,7 @@ import (
 //   - transport：发送上游 HTTP 请求的传输层。
 //   - cfg：原子发布的最新有效运行配置。
 //   - requestID：并发安全的请求编号计数器。
+//   - logger：代理共享的日志实例。
 type Proxy struct {
     // upstream 保存官方服务的基础 URL，用于构造转发请求。
     upstream    *url.URL
@@ -29,6 +31,8 @@ type Proxy struct {
     cfg         atomic.Pointer[config.Config]
     // requestID 为每个客户端请求分配唯一的进程内递增编号。
     requestID atomic.Uint64
+    // logger 负责统一日志级别及控制台、文件输出。
+    logger *logging.Logger
 }
 
 // requestFailure 表示请求的最终结果及需要特殊重试日志的模型不一致状态。
@@ -60,6 +64,8 @@ const (
 //   - networkError：实际传输异常的诊断信息，没有异常时为空。
 //   - failure：请求结果，区分成功、普通失败及模型不一致重试。
 //   - attempt：当前尝试的调试日志时序，关闭 debug 时为空。
+//   - logger：代理共享的日志实例。
+//   - startLogged：请求开始日志是否已经输出。
 type requestState struct {
     // id 区分并发请求及同一请求的各次重试。
     id uint64
@@ -91,6 +97,10 @@ type requestState struct {
     failure requestFailure
     // attempt 保存当前尝试的发送及首个有效响应时间，仅调试模式使用。
     attempt *attemptLog
+    // logger 为当前请求的日志输出入口。
+    logger *logging.Logger
+    // startLogged 用于避免在完成日志中重复请求基本信息。
+    startLogged bool
 }
 
 // resetAttempt 清空上一轮尝试的响应状态，保留整个客户端请求的信息。
@@ -104,6 +114,7 @@ func (s *requestState) resetAttempt(attempt int) {
     s.networkError = ""
     s.contentType, s.contentEncoding = "", ""
     s.responseModel, s.warnedModel = "", ""
+    s.attempt = nil
 }
 
 // New 创建使用统一重试流程的代理实例。
@@ -113,12 +124,13 @@ func (s *requestState) resetAttempt(attempt int) {
 //   - upstream：上游服务的基础 URL。
 //   - transport：发送上游 HTTP 请求使用的传输层。
 //   - cfg：代理服务的运行配置。
+//   - logger：已初始化的日志实例。
 //
 // # 返回值
 //
 //   - *Proxy：完成传输层和重试配置初始化的代理实例。
-func New(upstream *url.URL, transport http.RoundTripper, cfg config.Config) *Proxy {
-    p := &Proxy{upstream: upstream, transport: transport}
+func New(upstream *url.URL, transport http.RoundTripper, cfg config.Config, logger *logging.Logger) *Proxy {
+    p := &Proxy{upstream: upstream, transport: transport, logger: logger}
     p.cfg.Store(&cfg)
     return p
 }
@@ -130,14 +142,14 @@ func New(upstream *url.URL, transport http.RoundTripper, cfg config.Config) *Pro
 //   - w：向客户端写入 HTTP 状态、响应头及响应体的响应写入器。
 //   - r：客户端原始 HTTP 请求，携带认证信息、请求体及取消上下文。
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-    // 单次请求及其全部重试使用同一份配置，避免处理中途切换流式模式或日志规则。
+    // 单次请求及其全部重试使用同一份业务配置，日志设置由共享日志实例实时管理。
     cfg := *p.cfg.Load()
     state := requestState{
         id: p.requestID.Add(1), started: time.Now(), method: r.Method,
-        path: r.URL.Path, failure: failureOther,
+        path: r.URL.Path, failure: failureOther, logger: p.logger,
     }
     // 所有出口统一记录最终结果，包括转发中断及客户端取消。
-    defer state.finish(cfg, r)
+    defer state.finish(r)
     // 一次性读取原始请求体，使后续每次重试都能发送相同的数据。
     var body []byte
     var err error
@@ -145,7 +157,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
         body, err = io.ReadAll(r.Body)
     }
     if err != nil {
-        state.start(cfg)
+        state.start()
         state.status, state.failure = http.StatusBadRequest, failureOther
         http.Error(w, "could not read request body", http.StatusBadRequest)
         return
@@ -157,7 +169,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
         state.model = requestModel(body, r.Header.Get("Content-Encoding"))
     }
     // 每个客户端请求仅在首次转发前记录一次开始日志，重试时不重复记录。
-    state.start(cfg)
+    state.start()
     for attempt := 0; ; attempt++ {
         if r.Context().Err() != nil {
             return
@@ -197,7 +209,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *Proxy) executeAttempt(w http.ResponseWriter, r *http.Request, body []byte, cfg config.Config, state *requestState, generation, compact, canRetry bool) bool {
     attemptCtx, cancel := context.WithCancel(r.Context())
     defer cancel()
-    if cfg.Debug {
+    if p.logger.Enabled(logging.Debug) {
         attemptCtx = state.traceAttempt(attemptCtx, generation || compact)
         defer state.attempt.close()
     }

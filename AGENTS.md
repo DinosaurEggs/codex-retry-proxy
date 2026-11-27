@@ -12,6 +12,7 @@ README.md 面向 GitHub 用户，本文面向开发者及编码 Agent。修改�
 | --- | --- |
 | main.go | 程序入口、配置加载、HTTP 服务及传输层初始化 |
 | internal/config/config.go | 配置定义、默认值、JSONC 读取、解析与自动生成 |
+| internal/logging/logger.go | 日志等级过滤、平台日志路径、控制台和文件输出及热切换 |
 | internal/proxy/proxy.go | 请求状态、统一重试调度及单次请求执行 |
 | internal/proxy/transport.go | 上游请求构造、HTTP 头处理及响应读取超时 |
 | internal/proxy/response.go | 普通 HTTP 响应与非 Codex SSE 转发 |
@@ -23,6 +24,10 @@ README.md 面向 GitHub 用户，本文面向开发者及编码 Agent。修改�
 | build.cmd | Windows 原开发环境的构建部署脚本 |
 | .github/workflows/ci.yml | 手动触发 Windows、Linux、macOS 测试与静态检查，可被发布流程调用 |
 | .github/workflows/release.yml | 手动发布指定版本，测试通过后交叉编译、打包及发布 |
+| packaging/windows/ | Inno Setup 安装器及 Windows 发行包构建脚本 |
+| packaging/linux/ | nFPM 配置及 Linux 发行包构建脚本 |
+| packaging/macos/ | pkgbuild 安装包及 macOS 发行包构建脚本 |
+| assets/ | 三平台共用的应用图标 PNG 和 Windows ICO |
 
 测试文件使用 _test.go 后缀，与对应源码位于同一个 Go 包，允许直接测试未导出的内部实现。保持单一程序入口和现有 internal 包边界，不为简单逻辑新增无必要的包、接口或抽象层。
 
@@ -37,12 +42,13 @@ go vet ./...
 
 Windows 原开发环境的 Go SDK 位于 F:\Programs\Go\1.27\bin\go.exe。若未配置 PATH，使用该绝对路径执行上述命令。本地部署使用 build.cmd 或 IDEA 的 Build and Deploy 运行配置，将 EXE 输出到 F:\Programs\codex-retry-proxy。其他环境按 README.md 的通用 Go 构建命令执行。
 
-- 构建产物与运行配置不得放入源码目录。程序首次启动自动在 EXE 同目录生成带中文注释的 config.jsonc；已有配置文件必须保留。
+- 构建产物与运行配置不得放入源码目录。绿色版在可执行文件同目录生成 config.jsonc；安装版通过 -ldflags "-X main.installMode=installed" 构建，使用 os.UserConfigDir() 下的 codex-retry-proxy/config.jsonc。安装、升级及卸载不得覆盖或删除用户配置。Windows 安装器仅管理自身添加的快捷方式及当前用户 PATH 条目。
+- 安装版桌面入口统一启动可见终端中的代理进程。Windows 开始菜单与桌面快捷方式及 PATH 均可选；Linux 安装标准 .desktop 文件及 hicolor 图标，不判断桌面环境且不引入图形依赖；macOS 安装 Applications 下的 .app 启动入口，通过 Terminal 运行 /usr/local/bin/codex-retry-proxy。保留所有平台的命令行启动方式。
 - 修改后运行相关测试、全量单元测试及 Go Vet。涉及部署时验证构建结果；如果代理正在运行，不擅自停止进程或覆盖正在使用的 EXE。
 - 测试使用本地模拟上游，不使用真实账号凭据，不修改用户 Codex 配置、认证文件、会话数据或外部系统。
 - Git 仅纳入源码、测试、文档和项目构建文件；.idea、*.iml、运行配置、日志及编译产物由 .gitignore 排除。
 - 未经用户授权不提交、推送或发布。
-- GitHub Actions 的 CI 和 Release 均由 workflow_dispatch 手动触发，不在每次提交时自动运行。Release 默认首个版本为 v1.0.0，后续在运行工作流时填写实际版本标签；发布前调用 CI，使用 Go 1.27.4 构建 Windows、Linux、macOS 的 amd64 / arm64 产物及 SHA256SUMS.txt。发布包不包含运行配置，已有标签不得强制覆盖。
+- GitHub Actions 的 CI 和 Release 均由 workflow_dispatch 手动触发，不在每次提交时自动运行。Release 默认版本为 v1.1.0，后续填写实际版本标签；发布前调用 CI，使用 Go 1.27.4 构建三个平台的 amd64 / arm64 绿色版和安装版。绿色版均提供 ZIP，Linux 与 macOS 另提供 TAR.GZ；安装包分别使用 Inno Setup、nFPM 和 pkgbuild 构建，最终统一生成 SHA256SUMS.txt。发布包不包含运行配置，已有标签不得强制覆盖。
 
 ## 编码规范
 
@@ -65,10 +71,10 @@ Windows 原开发环境的 Go SDK 位于 F:\Programs\Go\1.27\bin\go.exe。若未
 ## 配置与日志约定
 
 - 配置默认值以 internal/config/config.go 为准；自动生成配置的内容和默认值保持一致。JSONC 支持独占一行的 // 注释，每个配置项注明是否支持热更新。
-- 新请求读取最新有效配置，进行中的请求及其全部重试使用同一份不可变配置快照。config_reload_interval_ms 默认 1000 毫秒且可热更新，port 变更须重启；无效配置保留上一份有效配置。
-- debug 开启时记录请求开始、每次尝试发送成功、首个有效响应及响应完成；同一客户端请求使用相同编号。发送成功以 httptrace.WroteRequest 为准。缓存模式只为最终成功且无需重试的响应记录开始响应日志，耗时采用实际首次输出时间；实时模式在有效输出时记录。
+- 新请求读取最新有效配置，进行中的请求及其全部重试使用同一份不可变业务配置快照。config_reload_interval_ms 默认 1000 毫秒且可热更新，port 变更须重启；无效配置保留上一份有效配置。日志等级和文件输出由共享日志实例实时切换。
+- log_level 为 debug 时记录请求开始、每次尝试发送成功、首个有效响应及响应完成；同一客户端请求使用相同编号。发送成功以 httptrace.WroteRequest 为准。缓存模式只为最终成功且无需重试的响应记录开始响应日志，耗时采用实际首次输出时间；实时模式在有效输出时记录。
 - 不限重试次数仅显示当前次数，有限重试显示当前次数/上限。API 错误仅记录真实返回的错误码，网络异常直接使用具体异常描述，不输出已移除的来源、原因或异常字段。不得记录认证信息、查询参数或请求及响应正文。
-- debug 关闭时仍记录重试、重试后的响应完成、失败及启动等必要日志。保持既有日志级别、字段、时序和耗时口径。
+- 日志等级为 debug、info、warn、error、off，默认 debug。保持既有日志级别、字段、时序和耗时口径；off 关闭全部运行期日志。log_to_file 默认 false，启用后同时追加到 log_file_path 指定文件，空路径使用平台默认用户日志位置，相对路径以配置文件目录为基准。日志配置切换失败保留上一份有效配置，关闭文件日志时释放文件句柄且保留已有文件。旧 debug 配置不再读取或生成。
 
 ## 验证与文档维护
 

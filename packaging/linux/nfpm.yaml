@@ -1,0 +1,22 @@
+name: codex-retry-proxy
+arch: ${PACKAGE_ARCH}
+platform: linux
+version: ${PACKAGE_VERSION}
+maintainer: DinosaurEggs <46591033+DinosaurEggs@users.noreply.github.com>
+license: Unspecified
+description: Local HTTP/SSE retry proxy for Codex CLI
+homepage: https://github.com/DinosaurEggs/codex-retry-proxy
+contents:
+    - src: ${PACKAGE_BINARY}
+      dst: /usr/bin/codex-retry-proxy
+      expand: true
+      file_info:
+          mode: 0755
+    - src: packaging/linux/codex-retry-proxy.desktop
+      dst: /usr/share/applications/codex-retry-proxy.desktop
+      file_info:
+          mode: 0644
+    - src: assets/icon.png
+      dst: /usr/share/icons/hicolor/128x128/apps/codex-retry-proxy.png
+      file_info:
+          mode: 0644

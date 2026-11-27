@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Codex Retry Proxy
+Comment=Local HTTP/SSE retry proxy for Codex CLI
+Exec=/usr/bin/codex-retry-proxy
+TryExec=/usr/bin/codex-retry-proxy
+Icon=codex-retry-proxy
+Terminal=true
+Categories=Development;

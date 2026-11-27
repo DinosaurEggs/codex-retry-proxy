@@ -29,6 +29,7 @@ import (
 func TestRequestLogging(t *testing.T) {
     for _, tc := range []struct {
         name, method, path, first, second, mode, firstModel string
+        reasoning, wantEffort string
         status, maxRetries int
         debug, cancelled, compressed bool
         level logging.Level
@@ -44,12 +45,16 @@ func TestRequestLogging(t *testing.T) {
         {name: "off retry success", method: "POST", path: endpoint, first: overload, second: success, status: 200, maxRetries: 1, level: logging.Off},
         {name: "success enabled", method: "POST", path: endpoint, first: success, status: 200, debug: true,
             want: []string{"[DEBUG] [000001] 请求开始，方法=POST，路径=\"/backend-api/codex/responses\"，请求模型=\"test-model\"", "[DEBUG] [000001] 请求发送成功，耗时=", "[DEBUG] [000001] 模型开始响应，状态码=200，耗时=", "[DEBUG] [000001] 响应完成，重试次数=0"}},
-        {name: "retry success disabled", method: "POST", path: endpoint, first: overload, second: success, status: 200, maxRetries: 1,
-            want: []string{"[WARN] [000001] 模型过载", "[INFO] [000001] 响应完成，方法=POST，路径=\"/backend-api/codex/responses\"，请求模型=\"test-model\""}},
+        {name: "reasoning effort", method: "POST", path: endpoint, first: success, status: 200, debug: true, reasoning: `{"effort":"high"}`, wantEffort: "high",
+            want: []string{"[DEBUG] [000001] 请求开始，方法=POST，路径=\"/backend-api/codex/responses\"，请求模型=\"test-model\"，思考等级=\"high\"", "[DEBUG] [000001] 请求发送成功，耗时=", "[DEBUG] [000001] 模型开始响应，状态码=200，耗时=", "[DEBUG] [000001] 响应完成，重试次数=0"}},
+        {name: "invalid reasoning effort", method: "POST", path: endpoint, first: success, status: 200, debug: true, reasoning: `{"effort":123}`,
+            want: []string{"[DEBUG] [000001] 请求开始，方法=POST，路径=\"/backend-api/codex/responses\"，请求模型=\"test-model\"", "[DEBUG] [000001] 请求发送成功，耗时=", "[DEBUG] [000001] 模型开始响应，状态码=200，耗时=", "[DEBUG] [000001] 响应完成，重试次数=0"}},
+        {name: "retry success disabled", method: "POST", path: endpoint, first: overload, second: success, status: 200, maxRetries: 1, reasoning: `{"effort":"medium"}`, wantEffort: "medium",
+            want: []string{"[WARN] [000001] 模型过载", "[INFO] [000001] 响应完成，方法=POST，路径=\"/backend-api/codex/responses\"，请求模型=\"test-model\"，思考等级=\"medium\""}},
         {name: "retry success enabled", method: "POST", path: endpoint, first: overload, second: success, status: 200, maxRetries: 0, debug: true,
             want: []string{"[DEBUG] [000001] 请求开始", "[DEBUG] [000001] 请求发送成功，耗时=", "[WARN] [000001] 模型过载", "[DEBUG] [000001] 请求发送成功，耗时=", "[DEBUG] [000001] 模型开始响应，状态码=200，耗时=", "[INFO] [000001] 响应完成，重试次数=1"}},
-        {name: "compressed request and missing content type", method: "POST", path: endpoint, first: overload, second: success, status: 200, maxRetries: 1, debug: true, compressed: true,
-            want: []string{"请求模型=\"test-model\"", "[DEBUG] [000001] 请求发送成功，耗时=", "[WARN] [000001] 模型过载", "[DEBUG] [000001] 请求发送成功，耗时=", "[DEBUG] [000001] 模型开始响应，状态码=200，耗时=", "[INFO] [000001] 响应完成，重试次数=1"}},
+        {name: "compressed request and missing content type", method: "POST", path: endpoint, first: overload, second: success, status: 200, maxRetries: 1, debug: true, compressed: true, reasoning: `{"effort":"xhigh"}`, wantEffort: "xhigh",
+            want: []string{"请求模型=\"test-model\"，思考等级=\"xhigh\"", "[DEBUG] [000001] 请求发送成功，耗时=", "[WARN] [000001] 模型过载", "[DEBUG] [000001] 请求发送成功，耗时=", "[DEBUG] [000001] 模型开始响应，状态码=200，耗时=", "[INFO] [000001] 响应完成，重试次数=1"}},
         {name: "buffered overload after output", method: "POST", path: endpoint, first: created+delta+overload, second: success, status: 200, maxRetries: 1, debug: true,
             want: []string{"[DEBUG] [000001] 请求开始", "[DEBUG] [000001] 请求发送成功", "[WARN] [000001] 模型过载", "[DEBUG] [000001] 请求发送成功", "[DEBUG] [000001] 模型开始响应，状态码=200，耗时=", "[INFO] [000001] 响应完成，重试次数=1"}},
         {name: "model mismatch after buffered output", method: "POST", path: endpoint, first: success, second: success, firstModel: "other-model", status: 200, maxRetries: 1, debug: true,
@@ -84,6 +89,9 @@ func TestRequestLogging(t *testing.T) {
     } {
         t.Run(tc.name, func(t *testing.T) {
             requestBody := []byte(`{"model":"test-model","input":"private-prompt"}`)
+            if tc.reasoning != "" {
+                requestBody = []byte(fmt.Sprintf(`{"model":"test-model","input":"private-prompt","reasoning":%s}`, tc.reasoning))
+            }
             if tc.compressed {
                 encoder, err := zstd.NewWriter(nil)
                 if err != nil {
@@ -178,9 +186,16 @@ func TestRequestLogging(t *testing.T) {
             // 开启调试日志时，结束日志不得重复开始日志中的请求信息。
             if tc.debug && len(lines) > 0 {
                 last := lines[len(lines)-1]
-                if strings.Contains(last, "方法=") || strings.Contains(last, "路径=") || strings.Contains(last, "请求模型=") {
+                if strings.Contains(last, "方法=") || strings.Contains(last, "路径=") || strings.Contains(last, "请求模型=") || strings.Contains(last, "思考等级=") {
                     t.Fatalf("duplicated request details: %s", last)
                 }
+            }
+            if tc.wantEffort == "" {
+                if strings.Contains(raw, "思考等级=") {
+                    t.Fatalf("unexpected reasoning effort: %s", raw)
+                }
+            } else if strings.Count(raw, "思考等级=") != 1 || !strings.Contains(raw, fmt.Sprintf("思考等级=%q", tc.wantEffort)) {
+                t.Fatalf("incorrect reasoning effort: %s", raw)
             }
             if strings.Contains(raw, "private-") {
                 t.Fatalf("log contains private request content: %s", raw)

@@ -180,15 +180,18 @@ func (s *requestState) errorDetails() string {
     return details
 }
 
-// requestDetails 生成请求基本信息，未提供的模型字段不输出。
+// requestDetails 生成请求基本信息，未提供的模型及思考等级字段不输出。
 //
 // # 返回值
 //
-//   - string：带分隔符的请求方法、路径及可用模型信息。
+//   - string：带分隔符的请求方法、路径、模型名称及思考等级。
 func (s *requestState) requestDetails() string {
     details := fmt.Sprintf("，方法=%s，路径=%q", s.method, s.path)
     if s.model != "" {
         details += fmt.Sprintf("，请求模型=%q", s.model)
+    }
+    if s.reasoningEffort != "" {
+        details += fmt.Sprintf("，思考等级=%q", s.reasoningEffort)
     }
     return details
 }

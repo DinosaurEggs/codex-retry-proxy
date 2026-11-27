@@ -10,6 +10,8 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $work = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
+    & "$PSScriptRoot\generate-icon.cmd"
+    if ($LASTEXITCODE -ne 0) { throw 'Icon resource generation failed' }
     $env:CGO_ENABLED = '0'
     $env:GOOS = 'windows'
     foreach ($arch in @('amd64', 'arm64')) {
@@ -28,5 +30,8 @@ try {
     }
 }
 finally {
+    $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+    [IO.File]::Delete((Join-Path $root 'rsrc_windows_amd64.syso'))
+    [IO.File]::Delete((Join-Path $root 'rsrc_windows_arm64.syso'))
     Remove-Item -LiteralPath $work -Recurse -Force
 }

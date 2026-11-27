@@ -11,7 +11,7 @@ import (
     "github.com/klauspost/compress/zstd"
 )
 
-// requestModel 从 Codex 的原始 JSON 或 Zstd 压缩 JSON 请求中提取模型名称。
+// requestModelMetadata 从 Codex 的原始 JSON 或 Zstd 压缩 JSON 请求中提取模型名称和思考等级。
 // 用于日志和模型一致性判断，不修改原始请求体及编码信息。
 //
 // # 参数
@@ -22,13 +22,14 @@ import (
 // # 返回值
 //
 //   - string：请求中的模型名称，无法解析或未指定时返回空字符串。
-func requestModel(body []byte, encoding string) string {
+//   - string：请求中的 reasoning.effort，无法解析或未指定时返回空字符串。
+func requestModelMetadata(body []byte, encoding string) (string, string) {
     var reader io.Reader = bytes.NewReader(body)
     if strings.EqualFold(encoding, "zstd") {
-        // Codex 使用 Zstd 压缩请求体，解压后的数据仅供读取请求模型。
+        // Codex 使用 Zstd 压缩请求体，解压后的数据仅供读取模型元数据。
         decoder, err := zstd.NewReader(reader)
         if err != nil {
-            return ""
+            return "", ""
         }
         defer decoder.Close()
         reader = decoder
@@ -36,11 +37,20 @@ func requestModel(body []byte, encoding string) string {
     var metadata struct {
         // Model 为客户端指定的模型名称。
         Model string `json:"model"`
+        // Reasoning 保存原始思考配置，独立解析以免异常字段影响模型提取。
+        Reasoning json.RawMessage `json:"reasoning"`
     }
     if json.NewDecoder(reader).Decode(&metadata) != nil {
-        return ""
+        return "", ""
     }
-    return metadata.Model
+    var reasoning struct {
+        // Effort 为客户端指定的思考等级。
+        Effort string `json:"effort"`
+    }
+    if json.Unmarshal(metadata.Reasoning, &reasoning) != nil {
+        return metadata.Model, ""
+    }
+    return metadata.Model, reasoning.Effort
 }
 
 // modelHeaderValue 按 Codex 官方规则从 JSON 字符串或数组首元素提取模型标识。

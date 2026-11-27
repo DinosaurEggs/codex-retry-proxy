@@ -8,6 +8,7 @@
 *.prof
 *.coverprofile
 /coverage.out
+/rsrc_windows_*.syso
 
 # 本地运行配置与日志
 /config.jsonc

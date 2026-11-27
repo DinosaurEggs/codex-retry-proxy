@@ -55,6 +55,7 @@ const (
 //   - started：客户端请求进入代理的时间。
 //   - method、path：请求方法及不含查询参数的路径。
 //   - model：请求中的模型名称，无法解析时为空。
+//   - reasoningEffort：请求中的思考等级，未指定或无法解析时为空。
 //   - responseModel：上游最近一次明确报告的响应模型。
 //   - warnedModel：本次尝试已告警的不一致模型，避免重复告警。
 //   - status：最终 HTTP 状态码，未收到响应时为 0。
@@ -77,6 +78,8 @@ type requestState struct {
     path string
     // model 仅保存模型名称，不记录完整请求体。
     model string
+    // reasoningEffort 保存客户端指定的思考等级，重试期间保持不变。
+    reasoningEffort string
     // responseModel 保存上游最近一次报告的有效模型标识。
     responseModel string
     // warnedModel 保存已输出告警的响应模型。
@@ -162,11 +165,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
         http.Error(w, "could not read request body", http.StatusBadRequest)
         return
     }
-    // 提取请求模型用于日志及模型一致性判断，解析失败不影响转发。
+    // 提取请求模型及思考等级用于日志，模型用于一致性判断，解析失败不影响转发。
     generation := r.Method == http.MethodPost && r.URL.Path == "/backend-api/codex/responses"
     compact := r.Method == http.MethodPost && r.URL.Path == "/backend-api/codex/responses/compact"
     if generation || compact {
-        state.model = requestModel(body, r.Header.Get("Content-Encoding"))
+        state.model, state.reasoningEffort = requestModelMetadata(body, r.Header.Get("Content-Encoding"))
     }
     // 每个客户端请求仅在首次转发前记录一次开始日志，重试时不重复记录。
     state.start()

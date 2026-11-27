@@ -63,7 +63,15 @@ Codex CLI ────────────► Codex Retry Proxy ────
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\codex-retry-proxy" | Out-Null
-go build -trimpath -o "$env:USERPROFILE\codex-retry-proxy\codex-retry-proxy.exe" .
+try {
+    & .\packaging\windows\generate-icon.cmd
+    if ($LASTEXITCODE -ne 0) { throw 'Icon resource generation failed' }
+    go build -trimpath -o "$env:USERPROFILE\codex-retry-proxy\codex-retry-proxy.exe" .
+    if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+} finally {
+    [IO.File]::Delete((Join-Path (Get-Location).Path 'rsrc_windows_amd64.syso'))
+    [IO.File]::Delete((Join-Path (Get-Location).Path 'rsrc_windows_arm64.syso'))
+}
 & "$env:USERPROFILE\codex-retry-proxy\codex-retry-proxy.exe"
 ```
 
@@ -236,7 +244,7 @@ Linux 桌面入口安装到 /usr/share/applications/codex-retry-proxy.desktop，
 当 `log_level` 为 debug 时，一次发生过载重试的请求可能产生以下日志（示例耗时）：
 
 ```text
-[DEBUG] [000001] 请求开始，方法=POST，路径="/backend-api/codex/responses"，请求模型="example"
+[DEBUG] [000001] 请求开始，方法=POST，路径="/backend-api/codex/responses"，请求模型="example"，思考等级="high"
 [DEBUG] [000001] 请求发送成功，耗时=23ms
 [WARN] [000001] 模型过载，状态码=200，错误码="server_is_overloaded"，重试次数=1，等待时间=112ms
 [DEBUG] [000001] 请求发送成功，耗时=20ms
@@ -245,6 +253,8 @@ Linux 桌面入口安装到 /usr/share/applications/codex-retry-proxy.desktop，
 ```
 
 同一客户端请求的所有尝试使用相同编号。缓存模式只为最终保留的成功响应输出开始响应日志，耗时仍取实际首次输出时间。实时模式在有效输出时记录。
+
+思考等级取自客户端请求的 `reasoning.effort`，支持原始 JSON 和 Zstd 压缩 JSON。未指定时省略该字段；未输出请求开始日志时，随最终结果中的请求基本信息输出。
 
 | 阶段 | 耗时口径 |
 | --- | --- |

@@ -14,6 +14,7 @@ import (
     "strings"
     "syscall"
     "testing"
+    "time"
 
     "github.com/klauspost/compress/zstd"
 )
@@ -189,6 +190,62 @@ func TestRequestLogging(t *testing.T) {
                     }
                 }
             }
+        })
+    }
+}
+
+// TestResponseTotalDuration 验证响应完成日志包含首次请求、所有重试等待及最终响应的总耗时。
+//
+// # 参数
+//
+//   - t：当前测试对象，用于验证两种流式模式下的请求总耗时。
+func TestResponseTotalDuration(t *testing.T) {
+    for _, mode := range []string{"buffered", "realtime"} {
+        t.Run(mode, func(t *testing.T) {
+            cfg := testConfig(mode)
+            cfg.Debug = true
+            cfg.MaxRetries, cfg.RetryDelayMS, cfg.MaxRetryDelayMS = 2, 100, 100
+            calls := 0
+            upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+                calls++
+                w.Header().Set("Content-Type", "text/event-stream")
+                time.Sleep(50 * time.Millisecond)
+                if calls <= 2 {
+                    fmt.Fprint(w, overload)
+                    return
+                }
+                fmt.Fprint(w, success)
+            }))
+            defer upstream.Close()
+            target, err := url.Parse(upstream.URL)
+            if err != nil {
+                t.Fatal(err)
+            }
+            p := New(target, upstream.Client().Transport, cfg)
+            req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"model":"test-model"}`))
+            recorder := httptest.NewRecorder()
+            var output bytes.Buffer
+            original := log.Writer()
+            log.SetOutput(&output)
+            defer log.SetOutput(original)
+
+            started := time.Now()
+            p.ServeHTTP(recorder, req)
+            elapsed := time.Since(started)
+            if recorder.Code != http.StatusOK || recorder.Body.String() != success {
+                t.Fatal("unexpected final response")
+            }
+            lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+            _, value, ok := strings.Cut(lines[len(lines)-1], "响应完成，重试次数=2，耗时=")
+            if !ok {
+                t.Fatalf("missing completion log: %s", output.String())
+            }
+            duration, err := time.ParseDuration(value)
+            // 三次上游处理各 50ms，两次固定重试等待各 100ms。
+            if err != nil || duration < 350*time.Millisecond || duration > elapsed.Round(time.Millisecond) {
+                t.Fatalf("total duration = %q, actual elapsed = %s, want at least 350ms and no more than elapsed", value, elapsed)
+            }
+            t.Logf("响应完成耗时=%s，实际请求耗时=%s", duration, elapsed.Round(time.Millisecond))
         })
     }
 }

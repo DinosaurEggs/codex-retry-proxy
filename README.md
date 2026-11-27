@@ -36,7 +36,12 @@ Codex CLI ────────────► Codex Retry Proxy ────
 
 ## 快速开始
 
-### 1. 构建并启动代理
+### 1. 获取并启动代理
+
+发布后可从 [GitHub Releases](https://github.com/DinosaurEggs/codex-retry-proxy/releases) 下载对应系统和架构的压缩包（Windows、Linux、macOS，均提供 amd64 / arm64），解压到独立目录后运行可执行文件。下载目录中的 SHA256SUMS.txt 可用于校验压缩包。不需要安装 Go。
+
+<details>
+<summary>从源码构建</summary>
 
 准备 Go 1.23.2 或以上版本及已登录 ChatGPT 账号的 Codex CLI。下载或克隆本仓库源码，在项目根目录执行对应平台的命令。
 
@@ -55,6 +60,8 @@ mkdir -p "$HOME/codex-retry-proxy"
 go build -trimpath -o "$HOME/codex-retry-proxy/codex-retry-proxy" .
 "$HOME/codex-retry-proxy/codex-retry-proxy"
 ```
+
+</details>
 
 首次启动会在可执行文件旁自动生成带中文注释的 `config.jsonc`。默认监听 `127.0.0.1:8765`，无需启动参数。建议代理与 Codex CLI 在同一系统环境中运行。
 

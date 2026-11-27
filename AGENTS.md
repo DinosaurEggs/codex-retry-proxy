@@ -21,6 +21,8 @@ README.md 面向 GitHub 用户，本文面向开发者及编码 Agent。修改�
 | internal/proxy/logging.go | 请求各阶段、重试及最终结果日志 |
 | internal/proxy/config_reload.go | 配置文件热更新与配置快照发布 |
 | build.cmd | Windows 原开发环境的构建部署脚本 |
+| .github/workflows/ci.yml | 手动触发 Windows、Linux、macOS 测试与静态检查，可被发布流程调用 |
+| .github/workflows/release.yml | 手动发布指定版本，测试通过后交叉编译、打包及发布 |
 
 测试文件使用 _test.go 后缀，与对应源码位于同一个 Go 包，允许直接测试未导出的内部实现。保持单一程序入口和现有 internal 包边界，不为简单逻辑新增无必要的包、接口或抽象层。
 
@@ -40,6 +42,7 @@ Windows 原开发环境的 Go SDK 位于 F:\Programs\Go\1.27\bin\go.exe。若未
 - 测试使用本地模拟上游，不使用真实账号凭据，不修改用户 Codex 配置、认证文件、会话数据或外部系统。
 - Git 仅纳入源码、测试、文档和项目构建文件；.idea、*.iml、运行配置、日志及编译产物由 .gitignore 排除。
 - 未经用户授权不提交、推送或发布。
+- GitHub Actions 的 CI 和 Release 均由 workflow_dispatch 手动触发，不在每次提交时自动运行。Release 默认首个版本为 v1.0.0，后续在运行工作流时填写实际版本标签；发布前调用 CI，使用 Go 1.27.4 构建 Windows、Linux、macOS 的 amd64 / arm64 产物及 SHA256SUMS.txt。发布包不包含运行配置，已有标签不得强制覆盖。
 
 ## 编码规范
 

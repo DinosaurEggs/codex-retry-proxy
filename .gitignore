@@ -1,0 +1,18 @@
+# Go 构建产物
+/bin/
+/out/
+/codex-retry-proxy
+/codex-retry-proxy.exe
+*.test
+*.test.exe
+*.prof
+*.coverprofile
+/coverage.out
+
+# 本地运行配置与日志
+/config.jsonc
+*.log
+
+# IDEA 本机配置
+/.idea/
+*.iml

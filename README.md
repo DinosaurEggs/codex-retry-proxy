@@ -17,12 +17,11 @@
 
 Codex Retry Proxy 是一个使用 Go 编写的轻量级本地代理，适用于通过 ChatGPT 账号登录的 [Codex CLI](https://github.com/openai/codex)。它在 CLI 和上游之间处理可恢复的请求失败，并按本地配置自动重试，减少临时故障对工作流程的中断。默认上游为 ChatGPT 官方后端。
 
-```text
-                         HTTP/SSE                   HTTP(S)
-Codex CLI ────────────► Codex Retry Proxy ────────────► chatgpt.com
-                        127.0.0.1:8765
-                        错误识别 / 重试 / 日志
-```
+<p align="center">
+  <strong>Codex CLI</strong> ── HTTP/SSE → <strong>Codex Retry Proxy</strong> ── HTTP(S) → <strong>上游 API</strong>
+  <br>
+  本地代理 <code>127.0.0.1:8765</code> · 错误识别、重试和日志
+</p>
 
 ## 特性
 

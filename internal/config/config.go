@@ -4,18 +4,21 @@ import (
     "bytes"
     "encoding/json"
     "fmt"
+    "net/url"
     "os"
     "path/filepath"
+    "strings"
     "time"
 
     "codex-retry-proxy/internal/logging"
 )
 
-// Config 保存代理服务的监听端口、流式模式和重试参数。
+// Config 保存代理服务的监听端口、上游地址、流式模式和重试参数。
 //
 // # 字段
 //
 //   - Port：本机监听端口。
+//   - BaseURL：上游服务的基础 URL，可包含路径前缀。
 //   - StreamMode：SSE 流式处理模式，buffered 或 realtime。
 //   - MaxRetries：最大重试次数，0 表示不限次数。
 //   - RetryDelayMS：初始退避间隔，单位为毫秒。
@@ -27,6 +30,8 @@ import (
 type Config struct {
     // Port 为本地监听端口，服务固定绑定回环地址。
     Port            int    `json:"port"`
+    // BaseURL 为上游服务的基础 URL，省略时使用 ChatGPT 官方地址。
+    BaseURL         string `json:"base_url"`
     // StreamMode 控制 SSE 响应采用完整缓存或实时转发。
     StreamMode      string `json:"stream_mode"`
     // MaxRetries 为单次请求的重试上限，不包含首次请求；0 表示不限次数。
@@ -49,9 +54,24 @@ type Config struct {
 //
 // # 返回值
 //
-//   - Config：包含默认监听端口、流式模式、重试次数和退避间隔的配置。
+//   - Config：包含默认监听端口、上游地址、流式模式、重试次数和退避间隔的配置。
 func Default() Config {
-    return Config{Port: 8765, StreamMode: "buffered", MaxRetries: 0, RetryDelayMS: 100, MaxRetryDelayMS: 500, LogLevel: logging.Debug, LogToFile: false, LogFilePath: "", ConfigReloadIntervalMS: 1000}
+    return Config{Port: 8765, BaseURL: "https://chatgpt.com/backend-api/codex", StreamMode: "buffered", MaxRetries: 0, RetryDelayMS: 100, MaxRetryDelayMS: 500, LogLevel: logging.Debug, LogToFile: false, LogFilePath: "", ConfigReloadIntervalMS: 1000}
+}
+
+// UpstreamURL 解析上游地址并检查其是否可用作 HTTP 转发的基础 URL。
+//
+// # 返回值
+//
+//   - *url.URL：带有协议、主机和可选路径前缀的上游地址。
+//   - error：地址无效或包含用户信息、查询参数或片段时返回错误，成功时为 nil。
+func (cfg Config) UpstreamURL() (*url.URL, error) {
+    upstream, err := url.Parse(cfg.BaseURL)
+    if err != nil || (upstream.Scheme != "http" && upstream.Scheme != "https") || upstream.Hostname() == "" ||
+        upstream.User != nil || upstream.RawQuery != "" || upstream.ForceQuery || strings.Contains(cfg.BaseURL, "#") {
+        return nil, fmt.Errorf("base_url must be an absolute HTTP or HTTPS URL without user info, query, or fragment")
+    }
+    return upstream, nil
 }
 
 // ResolvePath 定位发行形式对应的配置文件，安装版自动创建用户配置目录。
@@ -99,6 +119,9 @@ func Load(path string) (Config, error) {
   // 本机监听端口，固定监听 127.0.0.1（修改后需重启）
   "port": %d,
 
+  // 上游 HTTP(S) API 基础地址，转发时自动拼接 /responses 等接口路径，省略时使用 ChatGPT 官方地址（支持热更新）
+  "base_url": %q,
+
   // 流式模式：buffered（完整缓存，支持流中途过载重试）；realtime（实时输出，仅输出前可重试）（支持热更新）
   "stream_mode": %q,
 
@@ -123,7 +146,7 @@ func Load(path string) (Config, error) {
   // 配置文件检查间隔（毫秒），默认 1000 毫秒（支持热更新）
   "config_reload_interval_ms": %d
 }
-`, cfg.Port, cfg.StreamMode, cfg.MaxRetries, cfg.RetryDelayMS, cfg.MaxRetryDelayMS, cfg.LogLevel, cfg.LogToFile, cfg.LogFilePath, cfg.ConfigReloadIntervalMS))
+`, cfg.Port, cfg.BaseURL, cfg.StreamMode, cfg.MaxRetries, cfg.RetryDelayMS, cfg.MaxRetryDelayMS, cfg.LogLevel, cfg.LogToFile, cfg.LogFilePath, cfg.ConfigReloadIntervalMS))
         // 独占创建配置文件，避免覆盖已存在的用户配置。
         file, createErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
         if os.IsExist(createErr) {
@@ -169,6 +192,9 @@ func Parse(data []byte) (Config, error) {
     }
     // 将配置中的显式字段覆盖到默认配置上，未指定字段保留默认值。
     if err := json.Unmarshal(bytes.Join(lines, []byte("\n")), &cfg); err != nil {
+        return cfg, err
+    }
+    if _, err := cfg.UpstreamURL(); err != nil {
         return cfg, err
     }
     // 仅检查流式模式、重试次数及等待时间所需的基本约束，避免无效的退避计算。

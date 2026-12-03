@@ -29,7 +29,7 @@ func TestHTTPRetryAcrossRoutes(t *testing.T) {
             server := testProxy(t, testConfig("buffered"), func(w http.ResponseWriter, r *http.Request) {
                 body, err := io.ReadAll(r.Body)
                 if err != nil || string(body) != payload || r.Method != http.MethodPost ||
-                    r.URL.RequestURI() != path || r.Header.Get("Authorization") != "Bearer simulated" {
+                    r.URL.RequestURI() != "/tasks?client=example" || r.Header.Get("Authorization") != "Bearer simulated" {
                     t.Error("request changed during forwarding")
                 }
                 w.Header().Set("Content-Type", "application/json")

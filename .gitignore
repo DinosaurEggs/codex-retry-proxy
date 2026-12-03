@@ -3,6 +3,8 @@
 /out/
 /codex-retry-proxy
 /codex-retry-proxy.exe
+/build/*/codex-retry-proxy
+/build/*/codex-retry-proxy.exe
 *.test
 *.test.exe
 *.prof
@@ -12,6 +14,7 @@
 
 # 本地运行配置与日志
 /config.jsonc
+/build/*/config.jsonc
 *.log
 
 # IDEA 本机配置

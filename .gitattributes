@@ -1,3 +1,4 @@
+build/**/*.sh text eol=lf
 packaging/**/*.sh text eol=lf
 packaging/macos/launch text eol=lf
 packaging/macos/start.command text eol=lf

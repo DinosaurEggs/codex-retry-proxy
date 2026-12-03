@@ -5,7 +5,6 @@ import (
     "fmt"
     "net/http"
     "net/http/httptest"
-    "net/url"
     "os"
     "path/filepath"
     "strings"
@@ -16,23 +15,14 @@ import (
     "codex-retry-proxy/internal/config"
 )
 
-// TestConfigReload 验证热更新、端口保留、无效配置保留及正在处理的请求使用配置快照。
+// TestConfigReload 验证上游和重试设置热更新、端口及无效配置处理，以及进行中请求使用配置快照。
 //
 // # 参数
 //
 //   - t：当前测试对象，用于验证配置监听与代理请求行为。
 func TestConfigReload(t *testing.T) {
     path := filepath.Join(t.TempDir(), "config.jsonc")
-    original := `{"max_retries":1,"retry_delay_ms":1,"max_retry_delay_ms":1,"log_level":"info","config_reload_interval_ms":1000}`
-    if err := os.WriteFile(path, []byte(original), 0644); err != nil {
-        t.Fatal(err)
-    }
-    cfg, err := config.Load(path)
-    if err != nil {
-        t.Fatal(err)
-    }
     ctx, cancel := context.WithCancel(context.Background())
-    defer cancel()
     started, release := make(chan struct{}), make(chan struct{})
     var calls atomic.Int32
     upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,19 +36,40 @@ func TestConfigReload(t *testing.T) {
                 return
             }
         }
-        if attempt < 5 {
-            fmt.Fprint(w, overload)
-        } else {
-            fmt.Fprint(w, success)
+        if _, err := fmt.Fprint(w, overload); err != nil {
+            t.Errorf("write original upstream response: %v", err)
         }
     }))
     defer upstream.Close()
     defer cancel()
-    target, err := url.Parse(upstream.URL)
+
+    const prefix = "/gateway%2F/"
+    const query = "id=a%2Fb&flag"
+    var nextCalls atomic.Int32
+    nextUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        if r.URL.EscapedPath() != strings.TrimSuffix(prefix, "/")+"/responses" || r.URL.RawQuery != query {
+            t.Errorf("unexpected upstream request URI: %s", r.RequestURI)
+        }
+        w.Header().Set("Content-Type", "text/event-stream")
+        response := success
+        if nextCalls.Add(1) < 3 {
+            response = overload
+        }
+        if _, err := fmt.Fprint(w, response); err != nil {
+            t.Errorf("write new upstream response: %v", err)
+        }
+    }))
+    defer nextUpstream.Close()
+
+    original := fmt.Sprintf(`{"base_url":%q,"max_retries":1,"retry_delay_ms":1,"max_retry_delay_ms":1,"log_level":"info","config_reload_interval_ms":1000}`, upstream.URL)
+    if err := os.WriteFile(path, []byte(original), 0644); err != nil {
+        t.Fatal(err)
+    }
+    cfg, err := config.Load(path)
     if err != nil {
         t.Fatal(err)
     }
-    p := newTestProxy(t, target, upstream.Client().Transport, cfg)
+    p := newTestProxy(t, nil, upstream.Client().Transport, cfg)
     go p.WatchConfig(ctx, path)
     old := httptest.NewRecorder()
     done := make(chan struct{})
@@ -71,11 +82,11 @@ func TestConfigReload(t *testing.T) {
     case <-time.After(3 * time.Second):
         t.Fatal("initial request did not reach upstream")
     }
-    changed := `{"port":9876,"stream_mode":"realtime","max_retries":0,"retry_delay_ms":2,"max_retry_delay_ms":4,"log_level":"debug","config_reload_interval_ms":50}`
+    changed := fmt.Sprintf(`{"port":9876,"base_url":%q,"stream_mode":"realtime","max_retries":0,"retry_delay_ms":2,"max_retry_delay_ms":4,"log_level":"debug","config_reload_interval_ms":50}`, nextUpstream.URL+prefix)
     if err := os.WriteFile(path, []byte(changed), 0644); err != nil {
         t.Fatal(err)
     }
-    want := config.Config{Port: cfg.Port, StreamMode: "realtime", MaxRetries: 0, RetryDelayMS: 2, MaxRetryDelayMS: 4, LogLevel: "debug", ConfigReloadIntervalMS: 50}
+    want := config.Config{Port: cfg.Port, BaseURL: nextUpstream.URL + prefix, StreamMode: "realtime", MaxRetries: 0, RetryDelayMS: 2, MaxRetryDelayMS: 4, LogLevel: "debug", ConfigReloadIntervalMS: 50}
     deadline := time.Now().Add(3 * time.Second)
     for *p.cfg.Load() != want {
         if time.Now().After(deadline) {
@@ -83,13 +94,15 @@ func TestConfigReload(t *testing.T) {
         }
         time.Sleep(20 * time.Millisecond)
     }
-    // 编辑过程中出现无效 JSON 时，保留最新有效配置。
-    if err := os.WriteFile(path, []byte("{"), 0644); err != nil {
-        t.Fatal(err)
-    }
-    time.Sleep(2 * time.Duration(want.ConfigReloadIntervalMS) * time.Millisecond)
-    if *p.cfg.Load() != want {
-        t.Fatal("invalid configuration replaced valid snapshot")
+    // 无效 JSON 或上游地址均不得覆盖最新有效配置。
+    for _, invalid := range []string{"{", `{"base_url":"invalid"}`} {
+        if err := os.WriteFile(path, []byte(invalid), 0644); err != nil {
+            t.Fatal(err)
+        }
+        time.Sleep(2 * time.Duration(want.ConfigReloadIntervalMS) * time.Millisecond)
+        if *p.cfg.Load() != want {
+            t.Fatalf("invalid configuration replaced valid snapshot: %q", invalid)
+        }
     }
     // 将检查间隔缩短后，新配置须在原一秒周期之前被检查到。
     changed = strings.Replace(changed, `"log_level":"debug"`, `"log_level":"info"`, 1)
@@ -110,14 +123,16 @@ func TestConfigReload(t *testing.T) {
     case <-time.After(3 * time.Second):
         t.Fatal("active request did not finish")
     }
-    if old.Body.String() != overload || calls.Load() != 2 {
-        t.Fatal("active request did not retain original retry limit")
+    if old.Body.String() != overload || calls.Load() != 2 || nextCalls.Load() != 0 {
+        t.Fatal("active request did not retain original upstream and retry limit")
     }
-    // 后续请求读取最新配置，继续重试直至成功。
+    // 后续请求使用新上游，按新配置继续重试直至成功。
     next := httptest.NewRecorder()
-    p.ServeHTTP(next, httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader("{}")).WithContext(ctx))
-    if next.Body.String() != success || calls.Load() != 5 {
-        t.Fatal("new request did not use reloaded retry limit")
+    requestCtx, cancelRequest := context.WithTimeout(ctx, 3*time.Second)
+    defer cancelRequest()
+    p.ServeHTTP(next, httptest.NewRequest(http.MethodPost, endpoint+"?"+query, strings.NewReader("{}")).WithContext(requestCtx))
+    if next.Body.String() != success || calls.Load() != 2 || nextCalls.Load() != 3 {
+        t.Fatal("new request did not use reloaded upstream and retry limit")
     }
 }
 
@@ -131,7 +146,7 @@ func TestLogConfigReload(t *testing.T) {
     path := filepath.Join(dir, "config.jsonc")
     cfg := config.Default()
     cfg.ConfigReloadIntervalMS = 20
-    p := newTestProxy(t, &url.URL{}, http.DefaultTransport, cfg)
+    p := newTestProxy(t, nil, http.DefaultTransport, cfg)
     ctx, cancel := context.WithCancel(context.Background())
     done := make(chan struct{})
     go func() {

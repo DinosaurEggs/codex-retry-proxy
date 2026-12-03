@@ -32,7 +32,7 @@ func retryableTransport(err error) bool {
     var addr net.InvalidAddrError
     var addrErr *net.AddrError
     var protocol *http.ProtocolError
-    // 入站请求已由 HTTP 服务解析，目标地址固定；排除确定无法通过重试恢复的传输配置错误。
+    // 排除确定无法通过重试恢复的传输配置错误。
     return err != nil && !errors.Is(err, context.Canceled) &&
         !errors.As(err, &cert) && !errors.As(err, &authority) &&
         !errors.As(err, &hostname) && !errors.As(err, &invalid) &&

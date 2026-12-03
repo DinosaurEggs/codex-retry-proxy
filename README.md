@@ -15,10 +15,10 @@
   <a href="#开发">开发</a>
 </p>
 
-Codex Retry Proxy 是一个使用 Go 编写的轻量级本地代理，适用于通过 ChatGPT 账号登录的 [Codex CLI](https://github.com/openai/codex)。它在 CLI 和官方后端之间处理可恢复的请求失败，并按本地配置自动重试，减少临时故障对工作流程的中断。
+Codex Retry Proxy 是一个使用 Go 编写的轻量级本地代理，适用于通过 ChatGPT 账号登录的 [Codex CLI](https://github.com/openai/codex)。它在 CLI 和上游之间处理可恢复的请求失败，并按本地配置自动重试，减少临时故障对工作流程的中断。默认上游为 ChatGPT 官方后端。
 
 ```text
-                         HTTP/SSE                   HTTPS
+                         HTTP/SSE                   HTTP(S)
 Codex CLI ────────────► Codex Retry Proxy ────────────► chatgpt.com
                         127.0.0.1:8765
                         错误识别 / 重试 / 日志
@@ -30,7 +30,7 @@ Codex CLI ────────────► Codex Retry Proxy ────
 - **双流式模式**：缓存模式支持生成途中失败后的透明重试；实时模式保留流式输出体验。
 - **模型一致性检查**：比较请求模型与服务端明确报告的响应模型，按规则处理不一致。
 - **可配置退避**：支持有限或不限次数的重试、指数退避及随机抖动。
-- **配置热更新**：无需重启即可调整重试参数、流式模式和日志开关。
+- **配置热更新**：无需重启即可调整上游地址、重试参数、流式模式和日志开关。
 - **阶段化日志**：记录请求发送、首次有效响应、重试及响应完成，便于定位故障。
 - **独立可执行文件**：复用 Codex CLI 的登录状态，不需要额外 API Key，不修改 Codex 认证文件及会话数据。
 
@@ -57,31 +57,18 @@ Codex CLI ────────────► Codex Retry Proxy ────
 <details>
 <summary>从源码构建</summary>
 
-准备 Go 1.23.2 或以上版本及已登录 ChatGPT 账号的 Codex CLI。下载或克隆本仓库源码，在项目根目录执行对应平台的命令。
+准备 Go 1.23.2 或以上版本。下载或克隆本仓库源码，在项目根目录执行对应平台的命令。
 
-**Windows（PowerShell）**
+| 平台 | 构建命令 | 默认产物 |
+| --- | --- | --- |
+| Windows | `.\build\windows\build.cmd` | `build/windows/codex-retry-proxy.exe` |
+| Linux / WSL | `bash build/linux/build.sh` | `build/linux/codex-retry-proxy` |
+| macOS | `bash build/macos/build.sh` | `build/macos/codex-retry-proxy` |
 
-```powershell
-New-Item -ItemType Directory -Force "$env:USERPROFILE\codex-retry-proxy" | Out-Null
-try {
-    & .\packaging\windows\generate-icon.cmd
-    if ($LASTEXITCODE -ne 0) { throw 'Icon resource generation failed' }
-    go build -trimpath -o "$env:USERPROFILE\codex-retry-proxy\codex-retry-proxy.exe" .
-    if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
-} finally {
-    [IO.File]::Delete((Join-Path (Get-Location).Path 'rsrc_windows_amd64.syso'))
-    [IO.File]::Delete((Join-Path (Get-Location).Path 'rsrc_windows_arm64.syso'))
-}
-& "$env:USERPROFILE\codex-retry-proxy\codex-retry-proxy.exe"
-```
+1. 输入 Go 可执行文件路径或 Go 安装目录。直接回车会从 `PATH` 查找 Go，找不到时会提示必须输入路径。
+2. 输入产物输出目录。直接回车会将可执行文件写到对应平台的脚本目录。
 
-**Linux / WSL（Bash）**
-
-```bash
-mkdir -p "$HOME/codex-retry-proxy"
-go build -trimpath -o "$HOME/codex-retry-proxy/codex-retry-proxy" .
-"$HOME/codex-retry-proxy/codex-retry-proxy"
-```
+构建完成后，在所选输出目录运行可执行文件。
 
 </details>
 
@@ -132,6 +119,7 @@ Linux 桌面入口安装到 /usr/share/applications/codex-retry-proxy.desktop，
 ```jsonc
 {
   "port": 8765,
+  "base_url": "https://chatgpt.com/backend-api/codex",
   "stream_mode": "buffered",
   "max_retries": 0,
   "retry_delay_ms": 100,
@@ -146,6 +134,7 @@ Linux 桌面入口安装到 /usr/share/applications/codex-retry-proxy.desktop，
 | 参数 | 默认值 | 说明 | 热更新 |
 | --- | --- | --- | :---: |
 | `port` | `8765` | 本地监听端口 | 否 |
+| `base_url` | `"https://chatgpt.com/backend-api/codex"` | 上游 HTTP(S) API 的基础地址，代理会自动拼接接口路径 | 是 |
 | `stream_mode` | `"buffered"` | `buffered` 或 `realtime` | 是 |
 | `max_retries` | `0` | 首次请求之外的最大重试次数，0 表示不限次数 | 是 |
 | `retry_delay_ms` | `100` | 初始退避间隔（毫秒） | 是 |
@@ -156,6 +145,10 @@ Linux 桌面入口安装到 /usr/share/applications/codex-retry-proxy.desktop，
 | `config_reload_interval_ms` | `1000` | 配置文件检查间隔（毫秒） | 是 |
 
 配置支持独占一行的 `//` 注释，省略的字段采用默认值。有效业务配置变更对新请求生效，进行中的请求及其全部重试使用原业务配置快照；日志等级及文件输出实时切换。无效配置、读取失败或日志文件无法打开时保留上一份有效配置。
+
+首次生成的 `config.jsonc` 会在 `port` 后写入 `"base_url": "https://chatgpt.com/backend-api/codex"`。已有配置省略该字段时也会转发到 ChatGPT。代理会从本地请求路径中去掉 `/backend-api/codex` 前缀，再将 `/responses`、`/responses/compact` 等接口路径拼接到上游基础地址，并保留原请求的查询参数。自定义地址须为带主机的 `http://` 或 `https://` URL，可附加路径前缀，不允许包含用户信息、查询参数或片段。
+
+例如将 `config.jsonc` 中的 `base_url` 设为 `https://api.deepseek.com`，本地的 `POST /backend-api/codex/responses` 会转发到 `https://api.deepseek.com/responses`。Codex CLI 的 `config.toml` 仍填写本地代理地址。使用第三方服务时，客户端需提供上游接受的认证信息、模型和参数。
 
 旧版的 `debug` 字段已移除，不再生效。升级时可将原 `"debug": true` 替换为 `"log_level": "debug"`，原 `"debug": false` 替换为 `"log_level": "info"`。程序不会自动覆盖已有配置文件。
 
@@ -270,7 +263,7 @@ Linux 桌面入口安装到 /usr/share/applications/codex-retry-proxy.desktop，
 
 **是否会改变我的登录状态或模型设置？**
 
-代理透传原始认证、请求体、模型和查询参数。Codex CLI 仍负责登录及令牌刷新，无需读取 `auth.json` 或修改会话数据库。代理固定转发到 `https://chatgpt.com`，仅监听本机回环地址。
+代理透传原始认证、请求体、模型和查询参数。Codex CLI 仍负责登录及令牌刷新，无需读取 `auth.json` 或修改会话数据库。代理仅监听本机回环地址，默认将请求发往 `https://chatgpt.com/backend-api/codex` 下的对应接口，也可通过 `config.jsonc` 设置上游地址。
 
 **为什么开启缓存模式后等待时间变长？**
 

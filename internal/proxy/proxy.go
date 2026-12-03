@@ -13,18 +13,15 @@ import (
     "codex-retry-proxy/internal/logging"
 )
 
-// Proxy 封装上游地址、HTTP 传输层和统一重试配置。
+// Proxy 封装 HTTP 传输层和可热更新的上游转发及重试配置。
 //
 // # 字段
 //
-//   - upstream：上游服务的基础 URL。
 //   - transport：发送上游 HTTP 请求的传输层。
 //   - cfg：原子发布的最新有效运行配置。
 //   - requestID：并发安全的请求编号计数器。
 //   - logger：代理共享的日志实例。
 type Proxy struct {
-    // upstream 保存官方服务的基础 URL，用于构造转发请求。
-    upstream    *url.URL
     // transport 负责发送上游 HTTP 请求，并复用底层连接。
     transport   http.RoundTripper
     // cfg 保存最新有效配置，每个请求读取一次快照。
@@ -124,7 +121,6 @@ func (s *requestState) resetAttempt(attempt int) {
 //
 // # 参数
 //
-//   - upstream：上游服务的基础 URL。
 //   - transport：发送上游 HTTP 请求使用的传输层。
 //   - cfg：代理服务的运行配置。
 //   - logger：已初始化的日志实例。
@@ -132,8 +128,8 @@ func (s *requestState) resetAttempt(attempt int) {
 // # 返回值
 //
 //   - *Proxy：完成传输层和重试配置初始化的代理实例。
-func New(upstream *url.URL, transport http.RoundTripper, cfg config.Config, logger *logging.Logger) *Proxy {
-    p := &Proxy{upstream: upstream, transport: transport, logger: logger}
+func New(transport http.RoundTripper, cfg config.Config, logger *logging.Logger) *Proxy {
+    p := &Proxy{transport: transport, logger: logger}
     p.cfg.Store(&cfg)
     return p
 }
@@ -166,13 +162,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
         return
     }
     // 提取请求模型及思考等级用于日志，模型用于一致性判断，解析失败不影响转发。
-    generation := r.Method == http.MethodPost && r.URL.Path == "/backend-api/codex/responses"
-    compact := r.Method == http.MethodPost && r.URL.Path == "/backend-api/codex/responses/compact"
+    generation := r.Method == http.MethodPost && r.URL.Path == codexAPIPath+"/responses"
+    compact := r.Method == http.MethodPost && r.URL.Path == codexAPIPath+"/responses/compact"
     if generation || compact {
         state.model, state.reasoningEffort = requestModelMetadata(body, r.Header.Get("Content-Encoding"))
     }
     // 每个客户端请求仅在首次转发前记录一次开始日志，重试时不重复记录。
     state.start()
+    upstream, err := cfg.UpstreamURL()
+    if err != nil {
+        state.status, state.networkError = http.StatusBadGateway, err.Error()
+        http.Error(w, "upstream request failed", http.StatusBadGateway)
+        return
+    }
     for attempt := 0; ; attempt++ {
         if r.Context().Err() != nil {
             return
@@ -180,7 +182,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
         state.resetAttempt(attempt)
         // 首次请求不计入重试次数，0 表示不限次数。
         canRetry := cfg.MaxRetries == 0 || attempt < cfg.MaxRetries
-        retry := p.executeAttempt(w, r, body, cfg, &state, generation, compact, canRetry)
+        retry := p.executeAttempt(w, r, body, upstream, cfg, &state, generation, compact, canRetry)
         if !retry || r.Context().Err() != nil {
             return
         }
@@ -200,6 +202,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //   - w：客户端响应写入器。
 //   - r：客户端原始请求。
 //   - body：原始请求体。
+//   - upstream：从本次请求配置快照解析出的上游地址。
 //   - cfg：本次请求的配置快照。
 //   - state：请求状态及日志上下文。
 //   - generation：是否为生成接口。
@@ -209,14 +212,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // # 返回值
 //
 //   - bool：本次尝试需要重试时为 true。
-func (p *Proxy) executeAttempt(w http.ResponseWriter, r *http.Request, body []byte, cfg config.Config, state *requestState, generation, compact, canRetry bool) bool {
+func (p *Proxy) executeAttempt(w http.ResponseWriter, r *http.Request, body []byte, upstream *url.URL, cfg config.Config, state *requestState, generation, compact, canRetry bool) bool {
     attemptCtx, cancel := context.WithCancel(r.Context())
     defer cancel()
     if p.logger.Enabled(logging.Debug) {
         attemptCtx = state.traceAttempt(attemptCtx, generation || compact)
         defer state.attempt.close()
     }
-    res, err := p.request(r.WithContext(attemptCtx), body)
+    res, err := p.request(r.WithContext(attemptCtx), body, upstream)
     if err != nil {
         state.failure = failureOther
         if r.Context().Err() != nil {

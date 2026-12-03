@@ -2,7 +2,7 @@
 
 ## 项目概况
 
-Codex Retry Proxy 是面向 ChatGPT 账号登录的 Codex CLI 的本地 HTTP/SSE 重试代理。默认监听 127.0.0.1:8765，固定转发到 https://chatgpt.com。项目使用 Go 1.23.2 或以上版本，优先使用标准库；目前唯一第三方依赖 github.com/klauspost/compress v1.18.4 用于读取 Zstd 压缩请求的模型元数据。
+Codex Retry Proxy 是面向 ChatGPT 账号登录的 Codex CLI 的本地 HTTP/SSE 重试代理。默认监听 127.0.0.1:8765，默认上游基础地址为 https://chatgpt.com/backend-api/codex，可通过 base_url 配置。项目使用 Go 1.23.2 或以上版本，优先使用标准库；目前唯一第三方依赖 github.com/klauspost/compress v1.18.4 用于读取 Zstd 压缩请求的模型元数据。
 
 README.md 面向 GitHub 用户，本文面向开发者及编码 Agent。修改前读取相关实现与测试，以当前源码为准；除非用户明确要求改变行为，否则保留已有接口、配置、日志及请求处理效果。
 
@@ -21,7 +21,9 @@ README.md 面向 GitHub 用户，本文面向开发者及编码 Agent。修改�
 | internal/proxy/model.go | 请求模型、思考等级与响应模型提取、模型一致性检查 |
 | internal/proxy/logging.go | 请求各阶段、重试及最终结果日志 |
 | internal/proxy/config_reload.go | 配置文件热更新与配置快照发布 |
-| build.cmd | Windows 原开发环境的构建部署脚本 |
+| build/windows/ | Windows 绿色版交互式构建脚本 |
+| build/linux/ | Linux 绿色版交互式构建脚本 |
+| build/macos/ | macOS 绿色版交互式构建脚本 |
 | .github/workflows/ci.yml | 手动触发 Windows、Linux、macOS 测试与静态检查，可被发布流程调用 |
 | .github/workflows/release.yml | 手动发布指定版本，测试通过后交叉编译、打包及发布 |
 | packaging/windows/ | Inno Setup 安装器、EXE 图标资源配置及 Windows 发行包构建脚本 |
@@ -40,15 +42,15 @@ go test -count=1 ./...
 go vet ./...
 ```
 
-Windows 原开发环境的 Go SDK 位于 F:\Programs\Go\1.27\bin\go.exe。若未配置 PATH，使用该绝对路径执行上述命令。本地部署使用 build.cmd 或 IDEA 的 Build and Deploy 运行配置，将 EXE 输出到 F:\Programs\codex-retry-proxy。本地与 Release 的 Windows 构建共用 packaging/windows/generate-icon.cmd，使用固定版本 go-winres 生成图标资源并在构建后清理临时 .syso 文件。其他环境按 README.md 的通用 Go 构建命令执行。
+Windows 原开发环境的 Go SDK 位于 F:\Programs\Go\1.27\bin\go.exe。若未配置 PATH，使用该绝对路径执行上述命令。各平台的交互式构建使用 build/ 下对应平台的脚本，依次选择 Go 位置和输出目录，默认从 PATH 查找 Go 并输出到对应脚本目录。本地部署可运行 build/windows/build.cmd 并输入 F:\Programs\codex-retry-proxy 作为输出目录。本地与 Release 的 Windows 构建共用 packaging/windows/generate-icon.cmd，使用固定版本 go-winres 生成图标资源并在构建后清理临时 .syso 文件。
 
-- 构建产物与运行配置不得放入源码目录。绿色版在可执行文件同目录生成 config.jsonc；安装版通过 -ldflags "-X main.installMode=installed" 构建，使用 os.UserConfigDir() 下的 codex-retry-proxy/config.jsonc。安装、升级及卸载不得覆盖或删除用户配置。Windows 安装器仅管理自身添加的快捷方式及当前用户 PATH 条目。
+- 交互式构建的默认产物及对应运行配置位于 build/ 下的平台目录，由 Git 忽略。其他构建产物与运行配置放在源码目录之外。绿色版在可执行文件同目录生成 config.jsonc；安装版通过 -ldflags "-X main.installMode=installed" 构建，使用 os.UserConfigDir() 下的 codex-retry-proxy/config.jsonc。安装、升级及卸载不得覆盖或删除用户配置。Windows 安装器仅管理自身添加的快捷方式及当前用户 PATH 条目。
 - 安装版桌面入口统一启动可见终端中的代理进程。Windows 开始菜单与桌面快捷方式及 PATH 均可选；Linux 安装标准 .desktop 文件及 hicolor 图标，不判断桌面环境且不引入图形依赖；macOS 安装 Applications 下的 .app 启动入口，通过 Terminal 运行 /usr/local/bin/codex-retry-proxy。保留所有平台的命令行启动方式。
 - 修改后运行相关测试、全量单元测试及 Go Vet。涉及部署时验证构建结果；如果代理正在运行，不擅自停止进程或覆盖正在使用的 EXE。
 - 测试使用本地模拟上游，不使用真实账号凭据，不修改用户 Codex 配置、认证文件、会话数据或外部系统。
 - Git 仅纳入源码、测试、文档和项目构建文件；.idea、*.iml、运行配置、日志及编译产物由 .gitignore 排除。
 - 未经用户授权不提交、推送或发布。
-- GitHub Actions 的 CI 和 Release 均由 workflow_dispatch 手动触发，不在每次提交时自动运行。Release 默认版本为 v1.1.1，后续填写实际版本标签；发布前调用 CI，使用 Go 1.27.4 构建三个平台的 amd64 / arm64 绿色版和安装版。绿色版均提供 ZIP，Linux 与 macOS 另提供 TAR.GZ；安装包分别使用 Inno Setup、nFPM 和 pkgbuild 构建，最终统一生成 SHA256SUMS.txt。发布包不包含运行配置，已有标签不得强制覆盖。
+- GitHub Actions 的 CI 和 Release 均由 workflow_dispatch 手动触发，不在每次提交时自动运行。Release 默认版本为 v1.2.0，后续填写实际版本标签；发布前调用 CI，使用 Go 1.27.4 构建三个平台的 amd64 / arm64 绿色版和安装版。绿色版均提供 ZIP，Linux 与 macOS 另提供 TAR.GZ；安装包分别使用 Inno Setup、nFPM 和 pkgbuild 构建，最终统一生成 SHA256SUMS.txt。发布包不包含运行配置，已有标签不得强制覆盖。
 
 ## 编码规范
 
@@ -71,6 +73,7 @@ Windows 原开发环境的 Go SDK 位于 F:\Programs\Go\1.27\bin\go.exe。若未
 ## 配置与日志约定
 
 - 配置默认值以 internal/config/config.go 为准；自动生成配置的内容和默认值保持一致。JSONC 支持独占一行的 // 注释，每个配置项注明是否支持热更新。
+- base_url 省略时使用 https://chatgpt.com/backend-api/codex，首次生成配置时在 port 后显式写入。支持带可选路径前缀的绝对 HTTP(S) 地址，不接受用户信息、查询或片段。代理移除本地 /backend-api/codex 路径前缀，将剩余接口路径拼接到上游基础地址，保留接口路径的编码和查询参数。热更新后的新请求使用新地址，进行中的请求及其全部重试使用原地址。
 - 新请求读取最新有效配置，进行中的请求及其全部重试使用同一份不可变业务配置快照。config_reload_interval_ms 默认 1000 毫秒且可热更新，port 变更须重启；无效配置保留上一份有效配置。日志等级和文件输出由共享日志实例实时切换。
 - log_level 为 debug 时记录请求开始、每次尝试发送成功、首个有效响应及响应完成；同一客户端请求使用相同编号。发送成功以 httptrace.WroteRequest 为准。缓存模式只为最终成功且无需重试的响应记录开始响应日志，耗时采用实际首次输出时间；实时模式在有效输出时记录。
 - 请求基本信息中的思考等级取自原始 JSON 或 Zstd 压缩请求的 reasoning.effort，保留客户端原值，缺失或无法解析时省略；不根据模型名称推断，不参与模型一致性判断。

@@ -77,7 +77,7 @@ func TestResolvePath(t *testing.T) {
 //   - t：当前测试对象，用于验证默认配置及已有配置读取行为。
 func TestLoadConfig(t *testing.T) {
     path := filepath.Join(t.TempDir(), "config.jsonc")
-    want := Config{Port: 8765, StreamMode: "buffered", MaxRetries: 0, RetryDelayMS: 100, MaxRetryDelayMS: 500, LogLevel: "debug", LogToFile: false, LogFilePath: "", ConfigReloadIntervalMS: 1000}
+    want := Config{Port: 8765, BaseURL: "https://chatgpt.com/backend-api/codex", StreamMode: "buffered", MaxRetries: 0, RetryDelayMS: 100, MaxRetryDelayMS: 500, LogLevel: "debug", LogToFile: false, LogFilePath: "", ConfigReloadIntervalMS: 1000}
     got, err := Load(path)
     if err != nil || got != want {
         t.Fatalf("generated config = %+v, error = %v, want %+v", got, err, want)
@@ -86,8 +86,13 @@ func TestLoadConfig(t *testing.T) {
     if err != nil || !strings.Contains(string(data), "//") {
         t.Fatalf("generated JSONC missing comments: %v", err)
     }
-    if strings.Count(string(data), "支持热更新") != 8 || strings.Count(string(data), "修改后需重启") != 1 || strings.Contains(string(data), "\"debug\":") {
+    if strings.Count(string(data), "支持热更新") != 9 || strings.Count(string(data), "修改后需重启") != 1 || strings.Contains(string(data), "\"debug\":") {
         t.Fatal("generated JSONC missing reload annotations")
+    }
+    baseURLLine := `"base_url": "https://chatgpt.com/backend-api/codex"`
+    baseURLIndex := strings.Index(string(data), baseURLLine)
+    if baseURLIndex <= strings.Index(string(data), `"port":`) || baseURLIndex >= strings.Index(string(data), `"stream_mode":`) {
+        t.Fatal("generated JSONC must include the default base_url directly after port")
     }
     got, err = Load(path)
     if err != nil || got != want {
@@ -109,5 +114,13 @@ func TestLoadConfig(t *testing.T) {
     }
     if _, err := Parse([]byte(`{"log_level":"invalid"}`)); err == nil {
         t.Fatal("invalid log level accepted")
+    }
+    for _, invalid := range []string{
+        "", "example.com", "ftp://example.com", "https:///prefix", "https://:80", "https://example.com/%zz",
+        "https://name:password@example.com", "https://example.com/?a=1", "https://example.com/?", "https://example.com/#",
+    } {
+        if _, err := Parse([]byte(`{"base_url":"` + invalid + `"}`)); err == nil || !strings.Contains(err.Error(), "base_url") {
+            t.Errorf("Parse accepted invalid base_url %q: %v", invalid, err)
+        }
     }
 }

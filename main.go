@@ -5,16 +5,12 @@ import (
     "fmt"
     "log"
     "net/http"
-    "net/url"
     "os"
 
     "codex-retry-proxy/internal/config"
     "codex-retry-proxy/internal/logging"
     "codex-retry-proxy/internal/proxy"
 )
-
-// officialOrigin 为 Codex 官方上游服务地址。
-const officialOrigin = "https://chatgpt.com"
 
 // installMode 默认为绿色版，安装包构建时通过链接参数设为 installed。
 var installMode = "portable"
@@ -38,15 +34,10 @@ func main() {
     }
     defer logger.Close()
     logger.Printf(logging.Info, "配置文件路径=%s", path)
-    upstream, err := url.Parse(officialOrigin)
-    if err != nil {
-        logger.Printf(logging.Error, "解析上游地址失败，错误=%v", err)
-        os.Exit(1)
-    }
     transport := http.DefaultTransport.(*http.Transport).Clone()
     // 上游响应头长期未返回时结束本次尝试，使用同一套重试策略。
     transport.ResponseHeaderTimeout = proxy.UpstreamIdleTimeout
-    handler := proxy.New(upstream, transport, cfg, logger)
+    handler := proxy.New(transport, cfg, logger)
     go handler.WatchConfig(context.Background(), path)
     address := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
     limit := fmt.Sprint(cfg.MaxRetries)

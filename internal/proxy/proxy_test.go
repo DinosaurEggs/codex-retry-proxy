@@ -52,7 +52,7 @@ func testConfig(mode string) config.Config {
 // # 参数
 //
 //   - t：测试对象，用于注册日志清理。
-//   - target：模拟上游地址。
+//   - target：模拟上游地址；为 nil 时使用 cfg 中的地址。
 //   - transport：测试 HTTP 传输层。
 //   - cfg：测试配置。
 //
@@ -66,7 +66,10 @@ func newTestProxy(t *testing.T, target *url.URL, transport http.RoundTripper, cf
         t.Fatal(err)
     }
     t.Cleanup(logger.Close)
-    return New(target, transport, cfg, logger)
+    if target != nil {
+        cfg.BaseURL = target.String()
+    }
+    return New(transport, cfg, logger)
 }
 
 // testProxy 启动本地模拟上游和代理服务，并在测试结束时释放资源。
@@ -172,7 +175,7 @@ func TestOverloadReplay(t *testing.T) {
             var calls atomic.Int32
             server := testProxy(t, testConfig(tc.mode), func(w http.ResponseWriter, r *http.Request) {
                 b, _ := io.ReadAll(r.Body)
-                if r.URL.RequestURI() != endpoint+"?client=example" || r.Header.Get("Authorization") != "Bearer simulated-token" || r.Header.Get("ChatGPT-Account-ID") != "simulated-account" || string(b) != `{"model":"example","stream":true}` {
+                if r.URL.RequestURI() != "/responses?client=example" || r.Header.Get("Authorization") != "Bearer simulated-token" || r.Header.Get("ChatGPT-Account-ID") != "simulated-account" || string(b) != `{"model":"example","stream":true}` {
                     t.Error("request was not forwarded unchanged")
                 }
                 // 首次请求返回当前用例指定的响应，后续请求返回成功的 SSE 响应。
@@ -345,6 +348,44 @@ func TestRealtimeFlush(t *testing.T) {
     }
 }
 
+// TestUpstreamAPIPath 验证上游基础地址拼接接口路径，以及转义路径和查询参数透传。
+//
+// # 参数
+//
+//   - t：当前测试对象，用于检查不同基础地址下的请求路径。
+func TestUpstreamAPIPath(t *testing.T) {
+    const officialPath = "/backend-api/codex"
+    for _, tc := range []struct {
+        name, basePath, incoming, want string
+    }{
+        {"ChatGPT response", officialPath, endpoint, endpoint},
+        {"ChatGPT compact", officialPath + "/", endpoint + "/compact", endpoint + "/compact"},
+        {"third party root", "", endpoint, "/responses"},
+        {"third party prefix", "/v1", endpoint, "/v1/responses"},
+        {"encoded suffix", "/v1/", endpoint + "/id%2Fpart?flag&q=a%2Fb", "/v1/responses/id%2Fpart?flag&q=a%2Fb"},
+        {"direct endpoint", "/v1", "/models", "/v1/models"},
+        {"prefix boundary", "/v1", "/backend-api/codex-tools/models", "/v1/backend-api/codex-tools/models"},
+    } {
+        t.Run(tc.name, func(t *testing.T) {
+            upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+                if r.RequestURI != tc.want {
+                    t.Errorf("upstream request URI = %q, want %q", r.RequestURI, tc.want)
+                }
+                w.WriteHeader(http.StatusNoContent)
+            }))
+            defer upstream.Close()
+            cfg := testConfig("buffered")
+            cfg.BaseURL = upstream.URL + tc.basePath
+            p := newTestProxy(t, nil, upstream.Client().Transport, cfg)
+            rec := httptest.NewRecorder()
+            p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.incoming, nil))
+            if rec.Code != http.StatusNoContent {
+                t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+            }
+        })
+    }
+}
+
 // TestOtherRoutesAndCompact 验证上下文压缩接口支持过载重试，普通路由正常转发。
 //
 // # 参数
@@ -353,7 +394,7 @@ func TestRealtimeFlush(t *testing.T) {
 func TestOtherRoutesAndCompact(t *testing.T) {
     var calls atomic.Int32
     server := testProxy(t, testConfig("buffered"), func(w http.ResponseWriter, r *http.Request) {
-        if r.URL.Path == endpoint+"/compact" && calls.Add(1) == 1 {
+        if r.URL.Path == "/responses/compact" && calls.Add(1) == 1 {
             w.WriteHeader(503)
             fmt.Fprint(w, `{"error":{"code":"server_is_overloaded"}}`)
             return

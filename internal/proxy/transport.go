@@ -5,9 +5,13 @@ import (
     "context"
     "io"
     "net/http"
+    "net/url"
     "strings"
     "time"
 )
+
+// codexAPIPath 为 Codex CLI 配置使用的本地 API 路径前缀。
+const codexAPIPath = "/backend-api/codex"
 
 // request 根据原始请求构造上游请求，保留认证信息、查询参数和请求体，并绑定客户端取消信号。
 //
@@ -15,18 +19,33 @@ import (
 //
 //   - in：待转发的原始客户端请求。
 //   - body：提前读取并缓存的原始请求体字节，用于每次重试。
+//   - upstream：上游基础 URL，可带路径前缀。
 //
 // # 返回值
 //
 //   - *http.Response：上游 HTTP 响应，调用方负责关闭响应体。
 //   - error：传输失败或请求被取消时返回错误，成功时为 nil。
-func (p *Proxy) request(in *http.Request, body []byte) (*http.Response, error) {
+func (p *Proxy) request(in *http.Request, body []byte, upstream *url.URL) (*http.Response, error) {
     // 复制原始请求，仅调整连接上游所需的地址、请求体及传输相关字段。
     req := in.Clone(in.Context())
-    req.URL.Scheme = p.upstream.Scheme
-    req.URL.Host = p.upstream.Host
+    req.URL.Scheme = upstream.Scheme
+    req.URL.Host = upstream.Host
     req.URL.User = nil
-    req.Host = p.upstream.Host
+    path, escapedPath := req.URL.Path, req.URL.EscapedPath()
+    // 只移除完整的本地 API 前缀，使不同上游可以使用自己的 API 根路径。
+    if escapedPath == codexAPIPath || strings.HasPrefix(escapedPath, codexAPIPath+"/") {
+        path = strings.TrimPrefix(path, codexAPIPath)
+        escapedPath = strings.TrimPrefix(escapedPath, codexAPIPath)
+    }
+    // 同时拼接解码和转义路径，仅合并交界处的普通斜杠。
+    prefix, escapedPrefix := upstream.Path, upstream.EscapedPath()
+    if strings.HasSuffix(escapedPrefix, "/") && strings.HasPrefix(escapedPath, "/") {
+        prefix = strings.TrimSuffix(prefix, "/")
+        escapedPrefix = strings.TrimSuffix(escapedPrefix, "/")
+    }
+    req.URL.Path = prefix + path
+    req.URL.RawPath = escapedPrefix + escapedPath
+    req.Host = upstream.Host
     req.RequestURI = ""
     req.Body = http.NoBody
     if len(body) > 0 {

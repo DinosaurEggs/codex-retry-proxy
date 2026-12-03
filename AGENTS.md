@@ -51,6 +51,7 @@ Windows 原开发环境的 Go SDK 位于 F:\Programs\Go\1.27\bin\go.exe。若未
 - Git 仅纳入源码、测试、文档和项目构建文件；.idea、*.iml、运行配置、日志及编译产物由 .gitignore 排除。
 - 未经用户授权不提交、推送或发布。
 - GitHub Actions 的 CI 和 Release 均由 workflow_dispatch 手动触发，不在每次提交时自动运行。Release 默认版本为 v1.2.0，后续填写实际版本标签；发布前调用 CI，使用 Go 1.27.4 构建三个平台的 amd64 / arm64 绿色版和安装版。绿色版均提供 ZIP，Linux 与 macOS 另提供 TAR.GZ；安装包分别使用 Inno Setup、nFPM 和 pkgbuild 构建，最终统一生成 SHA256SUMS.txt。发布包不包含运行配置，已有标签不得强制覆盖。
+- 从 Actions 网页手动启动 Release 时，可以选择 master 分支。已有版本标签时，测试、打包和发布均使用该标签对应的提交；发布新版本时使用手动运行所选分支或引用的提交，发布阶段为该提交创建标签。
 
 ## 编码规范
 
